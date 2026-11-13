@@ -80,11 +80,13 @@ async function main() {
       await tx.invoice.create({data:{
         ...i,id:demoId(i.id),contractId:demoId(contract.id),roomId:demoId(i.roomId),tenantId:demoId(i.tenantId),
         electricityRate:i.electricityRate??room.electricityRate,waterRate:i.waterRate??room.waterRate,
+        dueDate:i.dueDate?new Date(i.dueDate):new Date(Date.UTC(Number(i.period.slice(0,4)),Number(i.period.slice(5,7)),5)),
         createdAt:new Date(i.createdAt),paidAt:i.paidAt?new Date(i.paidAt):null,
       }});
     }
     for (const i of seedData.inquiries) {
-      await tx.inquiry.create({data:{...i,id:demoId(i.id),roomId:demoId(i.roomId),userId:demoId("user_viewer"),createdAt:new Date(i.createdAt)}});
+      const { room: _room, listing: _listing, ...inquiry } = i;
+      await tx.inquiry.create({data:{...inquiry,id:demoId(i.id),roomId:demoId(i.roomId),userId:demoId("user_viewer"),createdAt:new Date(i.createdAt)}});
     }
     for (const r of seedData.repairRequests) {
       await tx.repairRequest.create({data:{...r,id:demoId(r.id),roomId:demoId(r.roomId),tenantId:demoId(r.tenantId),createdAt:new Date(r.createdAt),updatedAt:new Date(r.updatedAt)}});

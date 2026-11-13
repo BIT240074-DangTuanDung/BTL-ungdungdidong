@@ -1,3 +1,5 @@
+> Cập nhật 04/11/2026: bước 2 đã bổ sung 17 model và áp dụng migration foundation vào local; xem [báo cáo bước 2](../docs/STEP_02_REPORT.md). Các phần dưới là tài liệu lịch sử, không phản ánh đầy đủ schema mới. Không chạy bộ test trong bước 2 theo yêu cầu người dùng.
+
 # Kế hoạch migration và kết quả triển khai
 
 ## Đã triển khai sau phê duyệt ngày 03/11/2026

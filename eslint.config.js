@@ -5,6 +5,6 @@ const expoConfig = require('eslint-config-expo/flat');
 module.exports = defineConfig([
   expoConfig,
   {
-    ignores: ['dist/*', 'backend/node_modules_backup/**'],
+    ignores: ['dist/*', 'backend/node_modules_backup/**', 'backend/backups/**', 'admin-web/**'],
   },
 ]);

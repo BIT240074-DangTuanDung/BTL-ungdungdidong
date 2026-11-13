@@ -1,6 +1,9 @@
-import { router } from 'expo-router';
+import {
+  router } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, Pressable } from 'react-native';
+import { ScrollView,
+  Pressable,
+} from 'react-native';
 import { Text, View } from '@/components/Themed';
 import { PrimaryButton } from '@/components/ui';
 import { hub } from '@/components/RoomHub';

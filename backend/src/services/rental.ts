@@ -4,26 +4,46 @@ import type { Actor } from "../middlewares/auth";
 import { check } from "../utils/errors";
 import { contractBody, invoiceBody } from "../validators";
 import { lockRoom, ownedRoom } from "./access";
+import { invalidateRoomListings, marketplaceEnabled, requireApprovedLandlord } from './marketplace';
 export const transactionOptions = {
   isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
 };
+function defaultInvoiceDueDate(period: string) {
+  const [year, month] = period.split('-').map(Number);
+  return new Date(Date.UTC(year, month, 5));
+}
+// Call after locking the room. Keep other residents, including unlinked legacy occupants.
+export async function releaseResident(tx: Prisma.TransactionClient, roomId: string, tenantId: string) {
+  await tx.tenancy.updateMany({ where: { roomId, tenantId, endedAt: null }, data: { endedAt: new Date() } });
+  const remaining = await tx.tenancy.count({ where: { roomId, endedAt: null } });
+  const room = await tx.room.findUniqueOrThrow({ where: { id: roomId }, select: { currentOccupantsCount: true } });
+  const count = Math.max(remaining, room.currentOccupantsCount - 1);
+  await tx.room.update({ where: { id: roomId }, data: {
+    currentOccupantsCount: count, status: count ? 'occupied' : 'vacant', listed: false,
+  } });
+}
 export async function createContract(
   db: PrismaClient,
   actor: Actor,
   input: z.infer<typeof contractBody>,
 ) {
   return db.$transaction(async (tx) => {
+    if (marketplaceEnabled()) await requireApprovedLandlord(tx, actor);
     await lockRoom(tx, input.roomId);
     const room = await ownedRoom(tx, actor, input.roomId);
-    check(["vacant", "reserved"].includes(room.status));
+    await invalidateRoomListings(tx, room.id);
+    const existingTenancy = await tx.tenancy.findFirst({ where: { roomId: room.id, tenantId: input.tenantId, endedAt: null } });
+    check(["vacant", "reserved"].includes(room.status) || (room.status === 'occupied' && existingTenancy));
     // An accepted inquiry is the consent/ownership bridge for a new tenant.
     const tenant = await tx.tenant.findFirst({
       where: {
         id: input.tenantId,
         OR: [
+          { user: null, landlordLinks: { some: { ownerId: actor.id, archivedAt: null } } },
           {
             contracts: { some: { room: { property: { ownerId: actor.id } } } },
           },
+          { tenancies: { some: { roomId: room.id, endedAt: null } } },
           {
             user: {
               inquiries: { some: { roomId: room.id, status: "accepted" } },
@@ -56,13 +76,21 @@ export async function createContract(
     const contract = await tx.contract.create({
       data: {
         ...input,
+        // Deposit collection is paused. Keep the legacy column at zero for compatibility.
+        deposit: "0",
         startDate: new Date(input.startDate),
         endDate: input.endDate ? new Date(input.endDate) : null,
       },
     });
+    if (existingTenancy) {
+      await tx.tenancy.update({ where: { id: existingTenancy.id }, data: { startedAt: contract.startDate } });
+    } else {
+      await tx.tenancy.create({ data: { roomId: room.id, tenantId: tenant.id, startedAt: contract.startDate } });
+    }
+    const occupants = await tx.tenancy.count({ where: { roomId: room.id, endedAt: null } });
     await tx.room.update({
       where: { id: room.id },
-      data: { status: "occupied", listed: false, currentOccupantsCount: 1 },
+      data: { status: "occupied", listed: false, currentOccupantsCount: Math.max(room.currentOccupantsCount, occupants) },
     });
     return contract;
   }, transactionOptions);
@@ -96,10 +124,8 @@ export async function endContract(
       data: { active: false, endDate: new Date(endDate) },
     });
     check(changed.count === 1);
-    await tx.room.update({
-      where: { id: contract.roomId },
-      data: { status: "vacant", listed: false, currentOccupantsCount: 0 },
-    });
+    await tx.rentalRequest.updateMany({ where: { contractId, status: "pending" }, data: { status: "cancelled" } });
+    await releaseResident(tx, contract.roomId, contract.tenantId);
     await tx.inquiry.updateMany({
       where: {
         roomId: contract.roomId,
@@ -158,6 +184,7 @@ export async function createInvoice(
     const invoice = await tx.invoice.create({
       data: {
         ...input,
+        dueDate: input.dueDate ? new Date(input.dueDate) : defaultInvoiceDueDate(input.period),
         roomId: contract.roomId,
         tenantId: contract.tenantId,
         rent: contract.monthlyRent,

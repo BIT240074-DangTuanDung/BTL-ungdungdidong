@@ -1,111 +1,235 @@
-import { router } from 'expo-router';
-import { useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import LandlordDirectory from '@/components/LandlordDirectory';
+import {
+  PrimaryButton } from '@/components/ui';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { router,
+  useLocalSearchParams } from 'expo-router';
+import { useEffect,
+  useState } from 'react';
+import {
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+  } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Text, useThemeColor } from '@/components/Themed';
-import { FieldLabel, PrimaryButton } from '@/components/ui';
+import { Text,
+  TextInput,
+} from '@/components/Themed';
 import { useRental } from '@/context/RentalContext';
+import { backendUrl } from '@/lib/backend';
+import { demoRoomPhotos } from '@/lib/room-photos';
+
+const BLUE = '#0866D9';
+const DARK_BLUE = '#0752B5';
+const REMEMBERED_LOGIN_KEY = '@hethongquanlytro/remembered-login';
+
+function RoomPhotoIllustration() {
+  return (
+    <View accessible accessibilityLabel="Ảnh minh họa không gian phòng trọ" style={styles.photoFrame}>
+      <Image source={demoRoomPhotos.standardOne} style={styles.photoImage} resizeMode="cover" />
+    </View>
+  );
+}
 
 export default function LoginScreen() {
+  const { returnTo } = useLocalSearchParams<{ returnTo?: string }>();
   const store = useRental();
-  const muted = useThemeColor({}, 'muted');
-  const card = useThemeColor({}, 'card');
-  const border = useThemeColor({}, 'border');
-  const text = useThemeColor({}, 'text');
-  
-  const [username, setUsername] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberLogin, setRememberLogin] = useState(false);
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    // Do not prefill credentials in Expo Go development previews. A QR session
+    // should start with a clean login form on each app reload.
+    if (__DEV__) {
+      AsyncStorage.removeItem(REMEMBERED_LOGIN_KEY).catch(() => undefined);
+      return;
+    }
+    AsyncStorage.getItem(REMEMBERED_LOGIN_KEY).then((saved) => {
+      if (saved) {
+        setIdentifier(saved);
+        setRememberLogin(true);
+      }
+    }).catch(() => undefined);
+  }, []);
 
   const handleLogin = async () => {
-    if (!username.trim() || !password) {
-      Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên đăng nhập và mật khẩu.');
+    setError('');
+    const value = identifier.trim();
+    if (!value) {
+      setError('Vui lòng nhập email hoặc số điện thoại.');
       return;
     }
 
-    const user = await store.login(username, password);
-    if (!user) {
-      Alert.alert('Đăng nhập thất bại', 'Sai tên đăng nhập hoặc mật khẩu.');
+    const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+    const validPhone = /^\+?[0-9][0-9\s().-]{7,17}$/.test(value);
+    const validUsername = /^[a-zA-Z0-9_.-]{3,64}$/.test(value);
+    if (!validEmail && !validPhone && !validUsername) {
+      setError('Email hoặc số điện thoại chưa đúng định dạng.');
       return;
     }
-
-    router.replace('/(tabs)');
+    if (!password) {
+      setError('Vui lòng nhập mật khẩu.');
+      return;
+    }
+    if (password.length < (backendUrl ? 12 : 8)) {
+      setError(`Mật khẩu cần có ít nhất ${backendUrl ? 12 : 8} ký tự.`);
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const user = await store.login(value, password, rememberLogin);
+      if (!user) {
+        setError('Không thể đăng nhập. Kiểm tra thông tin hoặc kết nối máy chủ.');
+        return;
+      }
+      try {
+        if (rememberLogin) await AsyncStorage.setItem(REMEMBERED_LOGIN_KEY, value);
+        else await AsyncStorage.removeItem(REMEMBERED_LOGIN_KEY);
+      } catch {
+        // A local storage failure should not block an authenticated session.
+      }
+      if (returnTo === '/auth/invitation' && user.role === 'tenant') router.dismissTo('/auth/invitation');
+      else router.replace(returnTo && /^\/listing\/[a-f0-9-]{36}$/.test(returnTo) ? returnTo as never : user.role === 'admin' ? '/profile' : '/(tabs)');
+    } catch {
+      setError('Đã xảy ra lỗi khi đăng nhập. Vui lòng thử lại.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-      <ScrollView contentContainerStyle={styles.container}>
-        <View style={{ alignItems: 'center', paddingVertical: 32, marginBottom: 24, gap: 8 }}>
-          <Text style={{ color: '#0060DF', fontSize: 70 }}>⌂</Text>
-          <Text style={{ color: '#0060DF', fontSize: 30, fontWeight: '800' }}>TroHome</Text>
-          <Text style={{ color: muted }}>Tìm và thuê phòng trọ dễ dàng, an toàn</Text>
-        </View>
-        <Text style={styles.title}>Đăng nhập</Text>
-        <Text style={{ color: muted, marginBottom: 24 }}>Chào mừng trở lại!</Text>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}>
+          <View style={styles.page}>
+            <View style={styles.hero}>
+              <View style={styles.brand}>
+                <View style={styles.logoMark}><Text style={styles.logoGlyph}>⌂</Text></View>
+                <Text style={styles.logoText}>ThuêTrọ</Text>
+                <Text style={styles.tagline}>Tìm phòng dễ dàng{ '\n' }Quản lý hiệu quả</Text>
+              </View>
+              <RoomPhotoIllustration />
+            </View>
 
-        <FieldLabel>Tên đăng nhập</FieldLabel>
-        <TextInput
-          value={username}
-          onChangeText={setUsername}
-          autoCapitalize="none"
-          placeholder="admin"
-          placeholderTextColor={muted}
-          style={[styles.input, { backgroundColor: card, borderColor: border, color: text }]}
-        />
+            <View style={styles.formCard}>
+              <View style={styles.tabs}>
+                <Pressable accessibilityRole="tab" accessibilityState={{ selected: true }} style={styles.activeTab}>
+                  <Text style={styles.activeTabText}>Đăng nhập</Text>
+                </Pressable>
+                <Pressable accessibilityRole="tab" onPress={() => router.push(returnTo === '/auth/invitation' ? { pathname: '/auth/register', params: { role: 'tenant', returnTo } } : '/auth/role')} style={styles.inactiveTab}>
+                  <Text style={styles.inactiveTabText}>Đăng ký</Text>
+                </Pressable>
+              </View>
 
-        <FieldLabel>Mật khẩu</FieldLabel>
-        <TextInput
-          value={password}
-          onChangeText={setPassword}
-          secureTextEntry
-          placeholder="••••••"
-          placeholderTextColor={muted}
-          style={[styles.input, { backgroundColor: card, borderColor: border, color: text }]}
-        />
+              <View style={styles.field}>
+                <Text style={styles.fieldIcon}>♙</Text>
+                <TextInput
+                  accessibilityLabel="Email hoặc số điện thoại"
+                  value={identifier}
+                  onChangeText={(value) => { setIdentifier(value); setError(''); }}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="default"
+                  placeholder="Email hoặc số điện thoại"
+                  placeholderTextColor="#191919"
+                  returnKeyType="next"
+                  style={styles.input}
+                />
+              </View>
 
-        <PrimaryButton title="Đăng nhập" onPress={handleLogin} />
-        
-        <View style={styles.footer}>
-          <Text style={{ color: muted }}>Chưa có tài khoản? </Text>
-          <PrimaryButton title="Đăng ký ngay" tone="ghost" onPress={() => router.push('/auth/role')} />
-        </View>
+              <View style={styles.field}>
+                <Text style={styles.fieldIcon}>▣</Text>
+                <TextInput
+                  accessibilityLabel="Mật khẩu"
+                  value={password}
+                  onChangeText={(value) => { setPassword(value); setError(''); }}
+                  secureTextEntry={!showPassword}
+                  placeholder="Mật khẩu"
+                  placeholderTextColor="#191919"
+                  returnKeyType="done"
+                  onSubmitEditing={handleLogin}
+                  style={styles.input}
+                />
+                <Pressable accessibilityRole="button" accessibilityLabel={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'} onPress={() => setShowPassword((visible) => !visible)} hitSlop={10}>
+                  <Text style={styles.eyeIcon}>{showPassword ? '◉' : '◎'}</Text>
+                </Pressable>
+              </View>
 
-        <PrimaryButton title="Xem trọ (Khách vãng lai)" tone="ghost" onPress={() => {
-          store.logout();
-          router.replace('/(tabs)');
-        }} />
-      </ScrollView>
-    </KeyboardAvoidingView>
+              <View style={styles.optionsRow}>
+                <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: rememberLogin }} onPress={() => setRememberLogin((checked) => !checked)} style={styles.remember}>
+                  <View style={[styles.checkbox, rememberLogin && styles.checkboxChecked]}>
+                    {rememberLogin && <Text style={styles.checkmark}>✓</Text>}
+                  </View>
+                  <Text style={styles.optionText}>Ghi nhớ đăng nhập</Text>
+                </Pressable>
+                <Pressable onPress={() => router.push('/auth/forgot-password')}>
+                  <Text style={styles.forgotText}>Quên mật khẩu?</Text>
+                </Pressable>
+              </View>
+
+              {!!error && <Text accessibilityRole="alert" style={styles.errorText}>{error}</Text>}
+
+              <Pressable accessibilityRole="button" disabled={submitting} onPress={handleLogin} style={({ pressed }) => [styles.loginButton, pressed && styles.buttonPressed, submitting && styles.buttonDisabled]}>
+                <Text style={styles.loginButtonText}>{submitting ? 'Đang đăng nhập…' : 'Đăng nhập'}</Text>
+              </Pressable>
+
+            </View>
+            {backendUrl && returnTo !== '/auth/invitation' && <PrimaryButton title="Tôi đã thuê phòng / Nhập mã mời" tone="ghost" onPress={() => router.push('/auth/invitation')} />}
+            <LandlordDirectory />
+            <Text style={styles.footerText}>ThuêTrọ · Tìm nơi ở phù hợp với bạn</Text>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    padding: 24,
-    paddingTop: 32,
-    flexGrow: 1,
-    width: '100%',
-    maxWidth: 480,
-    alignSelf: 'center',
-  },
-  title: {
-    fontSize: 26,
-    fontWeight: '800',
-  },
-  input: {
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    fontSize: 16,
-    marginBottom: 16,
-  },
-  footer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 16,
-    backgroundColor: 'transparent',
-  },
+  flex: { flex: 1 },
+  safeArea: { flex: 1, backgroundColor: '#F5F9FF' },
+  scrollContent: { flexGrow: 1 },
+  page: { width: '100%', maxWidth: 480, alignSelf: 'center', flex: 1, paddingBottom: 12, backgroundColor: '#F5F9FF' },
+  hero: { minHeight: 230, overflow: 'hidden', backgroundColor: '#D8EDFF', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 22 },
+  brand: { zIndex: 2, width: '52%', alignItems: 'center' },
+  logoMark: { width: 46, height: 46, backgroundColor: BLUE, borderRadius: 15, alignItems: 'center', justifyContent: 'center', marginBottom: 3 },
+  logoGlyph: { color: '#FFFFFF', fontSize: 33, lineHeight: 39, fontWeight: '700' },
+  logoText: { fontSize: 27, color: DARK_BLUE, fontWeight: '800', letterSpacing: -0.6 },
+  tagline: { marginTop: 5, textAlign: 'center', color: '#263B55', fontSize: 12, lineHeight: 18, fontWeight: '500' },
+  photoFrame: { position: 'absolute', right: 13, bottom: 22, width: '46%', height: 148, overflow: 'hidden', borderRadius: 19, borderWidth: 3, borderColor: '#FFFFFF', backgroundColor: '#DDEBFA', elevation: 4, shadowColor: '#174B83', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.18, shadowRadius: 8 },
+  photoImage: { width: '100%', height: '100%' },
+  formCard: { marginHorizontal: 14, marginTop: -18, paddingHorizontal: 16, paddingBottom: 18, borderRadius: 20, backgroundColor: '#FFFFFF', elevation: 5, shadowColor: '#174B83', shadowOffset: { width: 0, height: 5 }, shadowOpacity: 0.12, shadowRadius: 12 },
+  tabs: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#E4EAF2', marginBottom: 17 },
+  activeTab: { flex: 1, height: 47, alignItems: 'center', justifyContent: 'center', borderBottomWidth: 2, borderBottomColor: BLUE },
+  inactiveTab: { flex: 1, height: 47, alignItems: 'center', justifyContent: 'center' },
+  activeTabText: { color: BLUE, fontSize: 14, fontWeight: '700' },
+  inactiveTabText: { color: '#344258', fontSize: 14, fontWeight: '600' },
+  field: { minHeight: 44, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#DCE5F0', backgroundColor: '#FFFFFF', borderRadius: 10, paddingHorizontal: 11, marginBottom: 10 },
+  fieldIcon: { color: BLUE, fontSize: 18, width: 26 },
+  input: { flex: 1, minHeight: 44, paddingVertical: 8, color: '#17283F', fontSize: 13 },
+  eyeIcon: { color: '#64748B', fontSize: 17, paddingLeft: 8 },
+  optionsRow: { minHeight: 31, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 11 },
+  remember: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  checkbox: { width: 16, height: 16, borderRadius: 3, borderWidth: 1, borderColor: '#9CAABD', alignItems: 'center', justifyContent: 'center' },
+  checkboxChecked: { backgroundColor: BLUE, borderColor: BLUE },
+  checkmark: { color: '#FFFFFF', fontSize: 12, lineHeight: 15, fontWeight: '800' },
+  optionText: { color: '#39485E', fontSize: 11 },
+  forgotText: { color: BLUE, fontSize: 11, fontWeight: '600' },
+  errorText: { color: '#C62828', fontSize: 12, lineHeight: 17, marginBottom: 9 },
+  loginButton: { minHeight: 45, borderRadius: 10, backgroundColor: BLUE, alignItems: 'center', justifyContent: 'center', shadowColor: BLUE, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.22, shadowRadius: 5, elevation: 3 },
+  loginButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  buttonPressed: { opacity: 0.82 },
+  buttonDisabled: { opacity: 0.6 },
+  footerText: { alignSelf: 'center', color: '#8B98A9', fontSize: 10, marginTop: 12 },
 });

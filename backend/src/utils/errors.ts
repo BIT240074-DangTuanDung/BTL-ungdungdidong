@@ -47,6 +47,9 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
         : ["P2002", "P2003", "P2004", "P2034"].includes(error.code)
           ? 409
           : 500;
+    if (status === 500 && process.env.NODE_ENV !== "production") {
+      console.error("Unhandled API request error", { name: error.name, code: error.code });
+    }
     res
       .status(status)
       .json({
@@ -69,6 +72,11 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
     typeof error === "object" && error && "status" in error
       ? error.status
       : 500;
+  if (status === 500 && process.env.NODE_ENV !== "production") {
+    console.error("Unhandled API request error", {
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+  }
   if (status === 400 || status === 413) {
     res
       .status(status)

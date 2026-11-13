@@ -1,11 +1,20 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import type { Actor } from "../middlewares/auth";
 import { check } from "../utils/errors";
+import { publicRoomScope } from './marketplace';
 export type Db = PrismaClient | Prisma.TransactionClient;
+export function tenantScope(ownerId: string): Prisma.TenantWhereInput {
+  return { OR: [
+    { landlordLinks: { some: { ownerId, archivedAt: null } } },
+    { tenancies: { some: { endedAt: null, room: { property: { ownerId } } } } },
+  ] };
+}
 export function roomScope(actor: Actor): Prisma.RoomWhereInput {
   return actor.role === "host"
     ? { property: { ownerId: actor.id } }
-    : { listed: true, status: "vacant" };
+    : actor.role === 'tenant' && actor.tenantId
+      ? { OR: [publicRoomScope(), { tenancies: { some: { tenantId: actor.tenantId, endedAt: null } } }] }
+      : publicRoomScope();
 }
 export function privateScope(actor: Actor) {
   return actor.role === "host"
@@ -25,12 +34,12 @@ export async function lockRoom(db: Prisma.TransactionClient, id: string) {
   );
 }
 export const publicUser = {
+  disabled: true,
   id: true,
   username: true,
   role: true,
   fullName: true,
   phone: true,
-  isDepositPaid: true,
   tenantId: true,
   createdAt: true,
   updatedAt: true,

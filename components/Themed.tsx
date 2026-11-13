@@ -1,7 +1,9 @@
 import {
   Text as DefaultText,
+  TextInput as DefaultTextInput,
   View as DefaultView,
   type TextProps as RNTextProps,
+  type TextInputProps as RNTextInputProps,
   type ViewProps as RNViewProps,
 } from 'react-native';
 
@@ -15,6 +17,7 @@ type ThemeProps = {
 };
 
 export type TextProps = ThemeProps & RNTextProps;
+export type TextInputProps = RNTextInputProps;
 export type ViewProps = ThemeProps & RNViewProps;
 
 export function useThemeColor(
@@ -34,7 +37,12 @@ export function Text(props: TextProps) {
   const { style, lightColor, darkColor, ...otherProps } = props;
   const color = useThemeColor({ light: lightColor, dark: darkColor }, 'text');
 
-  return <DefaultText style={[{ color }, style]} {...otherProps} />;
+  return <DefaultText style={[{ color, fontFamily: 'Roboto' }, style]} {...otherProps} />;
+}
+
+export function TextInput(props: TextInputProps) {
+  const { style, ...otherProps } = props;
+  return <DefaultTextInput style={[{ fontFamily: 'Roboto' }, style]} {...otherProps} />;
 }
 
 export function View(props: ViewProps) {

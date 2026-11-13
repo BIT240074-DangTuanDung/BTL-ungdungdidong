@@ -1,4 +1,6 @@
-import { ScrollView } from 'react-native';
+import {
+  ScrollView,
+} from 'react-native';
 import { Text } from '@/components/Themed';
 import { hub, RoomTile } from '@/components/RoomHub';
 import { useRental } from '@/context/RentalContext';

@@ -56,7 +56,7 @@ export default function TabLayout() {
         name="explore"
         options={{
           title: 'Tìm kiếm',
-          href: isHost ? null : undefined,
+          href: null,
           tabBarIcon: ({ color }) => (
             <SymbolView
               name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
@@ -69,7 +69,7 @@ export default function TabLayout() {
       <Tabs.Screen
         name="invoices"
         options={{
-          href: isHost || userRole === 'tenant' ? undefined : null,
+          href: isHost ? null : undefined,
           title: 'Hóa đơn',
           tabBarIcon: ({ color }) => (
             <SymbolView
@@ -81,6 +81,8 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen name="favorites" options={{ title: "Yêu thích", href: isHost ? null : undefined, tabBarIcon: ({color}) => <SymbolView name={{ios:"heart",android:"favorite",web:"favorite"}} tintColor={color} size={24}/> }} />
+      <Tabs.Screen name="contracts" options={{ title: 'Hợp đồng', href: userRole === 'tenant' ? undefined : null, tabBarIcon: ({color}) => <SymbolView name={{ios:'doc.text.fill',android:'description',web:'description'}} tintColor={color} size={24}/> }} />
+      <Tabs.Screen name="revenue" options={{ title: 'Thống kê', href: isHost ? undefined : null, tabBarIcon: ({color}) => <SymbolView name={{ios:'chart.bar.fill',android:'bar_chart',web:'bar_chart'}} tintColor={color} size={24}/> }} />
       <Tabs.Screen name="profile" options={{ title: "Cá nhân", tabBarIcon: ({color}) => <SymbolView name={{ios:"person",android:"person",web:"person"}} tintColor={color} size={24}/> }} />
       <Tabs.Screen
         name="tenants"

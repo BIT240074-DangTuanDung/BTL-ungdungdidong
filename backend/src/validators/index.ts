@@ -34,16 +34,15 @@ export const propertyBody = z
   .object({ name: text, address: z.string().trim().min(1).max(500) })
   .strict();
 export const profileBody = z
-  .object({ fullName: text.optional(), phone: phone.optional() })
+  .object({ fullName: text.optional(), phone: phone.optional(), email: z.string().trim().email().max(254).transform(value => value.toLowerCase()).optional() })
   .strict()
   .refine((v) => Object.keys(v).length > 0);
 const urls = z
   .array(
     z
       .string()
-      .url()
       .max(2048)
-      .refine((v) => v.startsWith("https://"), "HTTPS URL required"),
+      .refine((v) => /^\/api\/media\/[a-f0-9-]{36}\.jpg$/.test(v) || (v.startsWith("https://") && URL.canParse(v)), "HTTPS or managed image URL required"),
   )
   .max(20);
 export const roomBody = z
@@ -57,7 +56,7 @@ export const roomBody = z
       .regex(/^(0|[1-9]\d{0,7})(\.\d{1,2})?$/)
       .refine((v) => Number(v) > 0),
     price: money,
-    deposit: money,
+    deposit: money.default("0"),
     electricityRate: money,
     waterRate: money,
     amenities: z.array(text).max(50).default([]),
@@ -72,6 +71,7 @@ export const roomPatch = roomBody
   // PATCH must never inject create defaults into fields the caller omitted.
   .extend({
     type: roomBody.shape.type.removeDefault(),
+    deposit: roomBody.shape.deposit.removeDefault(),
     amenities: roomBody.shape.amenities.removeDefault(),
     description: roomBody.shape.description.removeDefault(),
     listed: roomBody.shape.listed.removeDefault(),
@@ -98,7 +98,7 @@ export const contractBody = z
     startDate: date,
     endDate: date.optional(),
     monthlyRent: money.refine((v) => Number(v) > 0),
-    deposit: money,
+    deposit: money.default("0"),
   })
   .strict()
   .refine(
@@ -109,6 +109,7 @@ export const invoiceBody = z
   .object({
     contractId: id,
     period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+    dueDate: date.optional(),
     electricityOld: meter,
     electricityNew: meter,
     waterOld: meter,
@@ -124,7 +125,7 @@ export const invoiceBody = z
     "Meters must not decrease",
   );
 export const inquiryBody = z
-  .object({ roomId: id, message: z.string().max(2000).default("") })
+  .object({ roomId: id, listingId: id.optional(), name: text.optional(), phone: phone.optional(), message: z.string().max(2000).default("") })
   .strict();
 export const repairBody = z
   .object({

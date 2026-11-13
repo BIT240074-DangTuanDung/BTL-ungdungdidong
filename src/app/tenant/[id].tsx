@@ -1,7 +1,18 @@
-import { router, useLocalSearchParams } from 'expo-router';
-import { Linking, ScrollView, StyleSheet } from 'react-native';
+import {
+  router,
+  useLocalSearchParams } from 'expo-router';
+import { Alert,
+  Linking,
+  ScrollView,
+  StyleSheet,
+  } from 'react-native';
+import { useState } from 'react';
 
-import { Text, View, useThemeColor } from '@/components/Themed';
+import { Text,
+  View,
+  useThemeColor,
+  TextInput,
+} from '@/components/Themed';
 import { Card, PrimaryButton } from '@/components/ui';
 import { useRental } from '@/context/RentalContext';
 import { formatDate, formatVnd } from '@/lib/format';
@@ -11,6 +22,8 @@ export default function TenantDetailScreen() {
   const store = useRental();
   const tenant = store.tenantById(id);
   const muted = useThemeColor({}, 'muted');
+  const [note, setNote] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   if (!tenant) {
     return (
@@ -32,7 +45,14 @@ export default function TenantDetailScreen() {
       <Card>
         <Text>Điện thoại: {tenant.phone}</Text>
         <Text>CCCD: {tenant.idNumber || '—'}</Text>
-        {tenant.note ? <Text style={{ color: muted }}>{tenant.note}</Text> : null}
+        <Text>Ghi chú riêng của bạn</Text>
+        <TextInput value={note ?? tenant.note} onChangeText={setNote} multiline maxLength={2000} accessibilityLabel="Ghi chú riêng về khách thuê" style={{ borderWidth: 1, borderColor: '#BCCDE0', color: muted, borderRadius: 8, padding: 12 }} />
+        <PrimaryButton title={saving ? 'Đang lưu…' : 'Lưu ghi chú'} disabled={saving || note === null} onPress={async () => {
+          setSaving(true);
+          try { await store.updateTenant(tenant.id, { note: note ?? '' }); setNote(null); }
+          catch (error) { Alert.alert('Chưa lưu được', error instanceof Error ? error.message : 'Vui lòng thử lại.'); }
+          finally { setSaving(false); }
+        }} />
         <PrimaryButton title="Gọi điện" onPress={() => Linking.openURL(`tel:${tenant.phone}`)} />
       </Card>
       {active && room ? (

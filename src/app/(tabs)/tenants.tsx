@@ -1,5 +1,9 @@
-import { router } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet } from 'react-native';
+import {
+  router } from 'expo-router';
+import { Pressable,
+  ScrollView,
+  StyleSheet,
+} from 'react-native';
 
 import { Text, useThemeColor } from '@/components/Themed';
 import { Card, PrimaryButton } from '@/components/ui';

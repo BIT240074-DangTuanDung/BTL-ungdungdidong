@@ -1,12 +1,20 @@
-import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet } from 'react-native';
+import {
+  router,
+  useLocalSearchParams } from 'expo-router';
+import { useMemo,
+  useState } from 'react';
+import { Pressable,
+  ScrollView,
+  StyleSheet,
+} from 'react-native';
 
 import { Text, View, useThemeColor } from '@/components/Themed';
 import { Card, PrimaryButton, StatusBadge } from '@/components/ui';
 import { useRental } from '@/context/RentalContext';
 import { formatVnd } from '@/lib/format';
 import type { RoomStatus } from '@/lib/types';
+import { PendingInvitationApprovals } from '@/components/PendingInvitationApprovals';
+import { DepartureRequestsInbox } from '@/components/DepartureRequestsInbox';
 
 const FILTERS: { id: 'all' | RoomStatus; label: string }[] = [
   { id: 'all', label: 'Tất cả' },
@@ -17,7 +25,7 @@ const FILTERS: { id: 'all' | RoomStatus; label: string }[] = [
 ];
 
 export default function RoomsScreen() {
-  const { filter: initialFilter } = useLocalSearchParams<{ filter: string }>();
+  const { filter: initialFilter, propertyId } = useLocalSearchParams<{ filter?: string; propertyId?: string }>();
   const store = useRental();
   const [filter, setFilter] = useState<(typeof FILTERS)[number]['id']>(
     (initialFilter as any) || 'all'
@@ -31,25 +39,19 @@ export default function RoomsScreen() {
   const chip = useThemeColor({}, 'chip');
 
   const rooms = useMemo(
-    () => store.rooms.filter((room) => {
-      const matchStatus = filter === 'all' ? true : room.status === filter;
-      const matchType = typeFilter === 'all' ? true : room.type === typeFilter;
-      return matchStatus && matchType;
-    }),
-    [filter, typeFilter, store.rooms]
+    () => {
+      const propertyNames = new Map(store.properties.map(property => [property.id, property.name]));
+      return store.rooms.filter((room) => {
+        const matchStatus = filter === 'all' ? true : room.status === filter;
+        const matchType = typeFilter === 'all' ? true : room.type === typeFilter;
+        return matchStatus && matchType && (!propertyId || room.propertyId === propertyId);
+      }).sort((a, b) => (propertyNames.get(a.propertyId) ?? '').localeCompare(propertyNames.get(b.propertyId) ?? '', 'vi')
+        || a.code.localeCompare(b.code, 'vi', { numeric: true, sensitivity: 'base' }));
+    },
+    [filter, typeFilter, propertyId, store.rooms, store.properties]
   );
 
-  const handleTypeChange = (type: 'all' | 'standard' | 'premium') => {
-    if (type === 'premium' && !store.isPremiumUser) {
-      Alert.alert(
-        'Nâng cấp Premium',
-        'Bạn cần nâng cấp gói Premium để xem và quản lý phòng cao cấp.',
-        [{ text: 'Đóng', style: 'cancel' }]
-      );
-      return;
-    }
-    setTypeFilter(type);
-  };
+  const handleTypeChange = (type: 'all' | 'standard' | 'premium') => setTypeFilter(type);
 
   if (store.userRole !== 'host') return <Text style={{padding:24}}>Chỉ chủ trọ được truy cập mục này.</Text>;
 
@@ -57,9 +59,12 @@ export default function RoomsScreen() {
     <ScrollView contentContainerStyle={styles.container}>
       <Text style={{ fontSize: 28, fontWeight: '800' }}>Góc nhỏ, tổ ấm lớn</Text>
       <Text style={{ color: muted }}>Khám phá và quản lý từng không gian sống.</Text>
+      {propertyId && <PrimaryButton title={`Khu ${store.properties.find(p => p.id === propertyId)?.name ?? ''} · Xem tất cả khu`} tone="ghost" onPress={() => router.replace('/rooms')}/>}
       {store.userRole === 'host' && (
         <PrimaryButton title="Thêm phòng mới" onPress={() => router.push('/room/new')} />
       )}
+      {store.userRole === 'host' && <PendingInvitationApprovals />}
+      {store.userRole === 'host' && <DepartureRequestsInbox />}
 
       <Text style={styles.sectionTitle}>Loại phòng</Text>
       <View style={styles.typeFilters}>
@@ -72,7 +77,6 @@ export default function RoomsScreen() {
               {
                 borderColor: border,
                 backgroundColor: typeFilter === t ? tint : chip,
-                opacity: t === 'premium' && !store.isPremiumUser ? 0.6 : 1
               },
             ]}>
             <Text style={{ color: typeFilter === t ? '#fff' : undefined, fontWeight: '700' }}>

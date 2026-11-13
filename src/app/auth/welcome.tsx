@@ -1,5 +1,9 @@
-import { router } from 'expo-router';
-import { StyleSheet, View, Text } from 'react-native';
+import { Text } from '@/components/Themed';
+import {
+  router } from 'expo-router';
+import { StyleSheet,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { PrimaryButton } from '@/components/ui';
 export default function Welcome(){return <SafeAreaView style={s.page}><View style={s.center}><Text style={s.logo}>⌂</Text><Text style={s.title}>TroHome</Text><Text style={s.subtitle}>Tìm và thuê phòng trọ{ '\n' }dễ dàng, an toàn</Text></View><View style={{gap:12,padding:24,width:'100%',maxWidth:480,alignSelf:'center'}}><PrimaryButton title="Bắt đầu" onPress={()=>router.replace('/auth/login')}/><PrimaryButton title="Khám phá phòng trọ" tone="ghost" onPress={()=>router.replace('/(tabs)')}/></View></SafeAreaView>;}

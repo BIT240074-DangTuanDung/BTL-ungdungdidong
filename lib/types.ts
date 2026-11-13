@@ -1,17 +1,20 @@
 export type RoomStatus = 'vacant' | 'occupied' | 'reserved' | 'maintenance';
 export type InvoiceStatus = 'unpaid' | 'paid' | 'overdue';
 export type InquiryStatus = 'new' | 'contacted' | 'accepted' | 'rejected' | 'cancelled';
-export type UserRole = 'host' | 'tenant' | 'viewer';
+export type UserRole = 'host' | 'tenant' | 'viewer' | 'admin';
 export type RepairStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled';
 
 export type User = {
   id: string;
   username: string;
   password?: string;
+  disabled?: boolean;
   role: UserRole;
   fullName: string;
   phone: string;
-  isDepositPaid: boolean; // Trạng thái đã đóng cọc cho Người thuê
+  email?: string | null;
+  emailVerifiedAt?: string | null;
+  emailVerificationSent?: boolean;
   tenantId?: string; // Liên kết với bảng Tenant nếu là Người thuê
   favorites?: string[]; // Danh sách ID phòng yêu thích
 };
@@ -20,11 +23,13 @@ export type Property = {
   id: string;
   name: string;
   address: string;
+  registeredRoomCount?: number;
 };
 
 export type RoomType = 'premium' | 'standard';
 
 export type Room = {
+  listingId?: string;
   id: string;
   propertyId: string;
   type: RoomType;
@@ -81,6 +86,7 @@ export type Invoice = {
   roomId: string;
   tenantId: string;
   period: string;
+  dueDate?: string;
   rent: number;
   electricityOld: number;
   electricityNew: number;
@@ -94,6 +100,8 @@ export type Invoice = {
 };
 
 export type Inquiry = {
+  listing?: { title: string } | null;
+  room?: { code: string };
   userId?: string;
   id: string;
   roomId: string;
@@ -104,7 +112,14 @@ export type Inquiry = {
   status: InquiryStatus;
 };
 
+export type Viewing = {
+  listing?: { title: string } | null;
+  room?: { code: string };
+  id: string; roomId: string; userId: string; name: string; phone: string;
+  scheduledAt: string; status: 'pending' | 'confirmed' | 'completed' | 'cancelled';
+};
 export type AppData = {
+  viewings?: Viewing[];
   properties: Property[];
   rooms: Room[];
   tenants: Tenant[];

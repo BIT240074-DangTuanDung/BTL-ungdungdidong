@@ -137,3 +137,32 @@ CRUD tenant độc lập (schema chưa có ownerId để phân quyền hồ sơ 
 Ảnh chỉ nhận URL HTTPS, không tải URL từ server.
 Chưa tạo tài khoản host trong database rỗng: cần bước cấp quyền vận hành được
 phê duyệt riêng. Endpoint host vẫn kiểm thử bằng tài khoản giả lập.
+
+## Admin Web endpoints (current)
+
+All routes below require a Bearer session and role `admin`. Admin Web signs in
+through `POST /auth/admin-login`; public registration only creates tenant-role
+accounts. List responses retain `{data: [...]}` and now include a sibling
+`pagination` object with `page`, `limit`, `total` and `hasMore`.
+
+- `GET /admin/users?page=1&limit=20&q=&role=&disabled=` searches accounts by
+  name, username or phone. `PATCH /admin/users/:id` changes `disabled` and
+  optionally accepts a reason; the action is written to `AuditLog`.
+- `GET /admin/tenants?page=1&limit=20&q=&account=linked|unlinked` lists tenant
+  profiles including profiles without a platform login.
+- `GET /admin/host-applications` accepts `status` and `q`; existing decision
+  and document routes remain unchanged.
+- `GET /v1/admin/landlords` accepts `status` and `q`; existing status decision
+  route requires the profile `version` and a reason.
+- `GET /admin/rooms` accepts `status`, `ownerId` and `q`, and includes property
+  and owner details. `PATCH /admin/rooms/:id` remains limited to the legacy
+  `listed` flag; marketplace listings must use the reviewed listing workflow.
+- `GET /v1/admin/listings` accepts `status` and `q`; decisions continue through
+  `POST /v1/admin/listings/:id/decision` with `version` and `reason`.
+- `GET /admin/reports` accepts `status` and `q`; report outcomes are saved with
+  `PATCH /admin/reports/:id` and a resolution note.
+- `GET /v1/admin/statistics/overview` returns platform counts and monthly
+  confirmed invoice receipts. Existing `/v1/admin/statistics` is unchanged.
+- `GET /v1/admin/audit-logs` supports paging and search by action, entity and
+  administrator. These additions use the existing Prisma models; no new
+  database or migration is introduced for Admin Web.

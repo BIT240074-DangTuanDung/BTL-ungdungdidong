@@ -1,14 +1,30 @@
-import { router } from 'expo-router';
+import {
+  router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useMemo, useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, TextInput } from 'react-native';
+import { useMemo,
+  useState } from 'react';
+import { Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  } from 'react-native';
 
-import { Text, View, useThemeColor } from '@/components/Themed';
+import { Text,
+  View,
+  useThemeColor,
+  TextInput,
+} from '@/components/Themed';
 import { Card, StatusBadge } from '@/components/ui';
 import { useRental } from '@/context/RentalContext';
 import { formatVnd } from '@/lib/format';
+import { getRoomPhoto } from '@/lib/room-photos';
+import MarketplaceExplore from '@/components/MarketplaceExplore';
+import { marketplaceEnabled } from '@/lib/marketplace';
 
 export default function ExploreScreen() {
+  return marketplaceEnabled ? <MarketplaceExplore/> : <LegacyExplore/>;
+}
+function LegacyExplore() {
   const store = useRental();
   const [query, setQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -154,13 +170,18 @@ export default function ExploreScreen() {
             </Pressable>
         </Card>
       )}
-      {listings.map((room) => (
-        <Pressable key={room.id} onPress={() => router.push({ pathname: '/room/[id]', params: { id: room.id } })}>
-          <Card>
-            {room.images?.[0] ? (
-              <Image source={{ uri: room.images[0] }} style={styles.thumb} resizeMode="cover" />
-            ) : null}
-            <View style={styles.head}>
+      {listings.map((room) => {
+        const photo = getRoomPhoto(room);
+        return (
+          <Pressable key={room.id} onPress={() => router.push({ pathname: '/room/[id]', params: { id: room.id } })}>
+            <Card>
+              {photo && (
+                <View style={styles.thumbWrap}>
+                  <Image source={photo.source} style={styles.thumb} resizeMode="cover" />
+                  {photo.isIllustration && <View style={styles.photoLabel}><Text style={styles.photoLabelText}>Ảnh minh họa</Text></View>}
+                </View>
+              )}
+              <View style={styles.head}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'transparent' }}>
                 <Text style={styles.code}>{room.code}</Text>
                 {store.currentUser?.favorites?.includes(room.id) && (
@@ -174,14 +195,13 @@ export default function ExploreScreen() {
               <StatusBadge kind="room" status={room.status} />
             </View>
             <Text style={styles.price}>{formatVnd(room.price)}/tháng</Text>
-            <Text style={{ color: muted }}>
-              {room.area} m² · Cọc {formatVnd(room.deposit)}
-            </Text>
+            <Text style={{ color: muted }}>{room.area} m²</Text>
             <Text>{room.description}</Text>
             <Text style={{ color: muted }}>{room.amenities.join(' · ')}</Text>
-          </Card>
-        </Pressable>
-      ))}
+            </Card>
+          </Pressable>
+        );
+      })}
       {listings.length === 0 ? (
         <Text style={{ color: muted }}>Không còn phòng trống đang đăng tin.</Text>
       ) : null}
@@ -240,6 +260,9 @@ const styles = StyleSheet.create({
     height: 160,
     borderRadius: 12,
   },
+  thumbWrap: { position: 'relative' },
+  photoLabel: { position: 'absolute', left: 9, bottom: 9, backgroundColor: 'rgba(22,36,56,0.76)', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
+  photoLabelText: { color: '#FFFFFF', fontSize: 9, fontWeight: '700' },
   head: {
     flexDirection: 'row',
     justifyContent: 'space-between',

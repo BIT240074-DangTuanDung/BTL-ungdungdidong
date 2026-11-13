@@ -1,0 +1,2 @@
+ALTER TYPE "UserRole" ADD VALUE 'admin';
+ALTER TABLE "User" ADD COLUMN "disabled" BOOLEAN NOT NULL DEFAULT false;

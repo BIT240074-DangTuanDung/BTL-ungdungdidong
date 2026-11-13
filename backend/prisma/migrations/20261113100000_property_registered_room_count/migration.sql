@@ -1,0 +1,2 @@
+ALTER TABLE "Property"
+ADD COLUMN "registeredRoomCount" INTEGER NOT NULL DEFAULT 0;

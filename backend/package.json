@@ -5,18 +5,21 @@
   "description": "Backend for TroHome",
   "main": "dist/server.js",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
+    "dev": "prisma migrate deploy && tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint src tests/api.test.ts",
     "test": "tsx --test tests/*.test.ts",
+    "test:marketplace": "tsx tests/marketplace.integration.ts",
     "test:db": "node tests/database-readonly.cjs",
     "prisma:validate": "prisma validate",
     "prisma:status": "prisma migrate status",
     "seed": "prisma db seed -- --apply",
     "seed:preview": "tsx prisma/seed.ts",
-    "typecheck:seed": "tsc -p tsconfig.seed.json"
+    "typecheck:seed": "tsc -p tsconfig.seed.json",
+    "db:step2:deploy": "node prisma/database-step2.cjs deploy",
+    "db:test:prepare": "node prisma/database-step2.cjs prepare-test"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
@@ -38,6 +41,8 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.3",
     "helmet": "^8.3.0",
+    "jose": "^6.2.15",
+    "sharp": "^0.35.5",
     "zod": "^4.6.7"
   },
   "prisma": {

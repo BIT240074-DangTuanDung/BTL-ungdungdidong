@@ -1,14 +1,26 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import {
+  router,
+  useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput } from 'react-native';
+import { KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  } from 'react-native';
 
-import { Text, useThemeColor } from '@/components/Themed';
+import { Text,
+  useThemeColor,
+  TextInput,
+} from '@/components/Themed';
 import { FieldLabel, PrimaryButton } from '@/components/ui';
 import { useRental } from '@/context/RentalContext';
+import { backendUrl } from '@/lib/backend';
+import { useSaveAction } from '@/hooks/useSaveAction';
 
 export default function NewTenantScreen() {
   const { roomId } = useLocalSearchParams<{ roomId?: string }>();
   const store = useRental();
+  const { saving, save } = useSaveAction();
   const muted = useThemeColor({}, 'muted');
   const card = useThemeColor({}, 'card');
   const border = useThemeColor({}, 'border');
@@ -57,25 +69,22 @@ export default function NewTenantScreen() {
           multiline
           style={[input(card, border, text), { minHeight: 80, textAlignVertical: 'top' }]}
         />
-        <PrimaryButton
-          title={roomId ? 'Lưu và cho thuê phòng' : 'Lưu khách thuê'}
-          onPress={() => {
-            if (!form.fullName.trim() || !form.phone.trim()) {
-              Alert.alert('Thiếu thông tin', 'Cần họ tên và số điện thoại.');
-              return;
-            }
-            const id = store.addTenant({
-              fullName: form.fullName.trim(),
-              phone: form.phone.trim(),
-              idNumber: form.idNumber.trim(),
-              note: form.note.trim(),
-            });
-            if (roomId) {
-              store.rentOut(roomId, id, new Date().toISOString().slice(0, 10));
-            }
-            router.back();
-          }}
-        />
+        <PrimaryButton title={saving ? 'Đang lưu…' : roomId ? 'Lưu và cho thuê phòng' : 'Lưu khách thuê'} disabled={saving} onPress={() => void save(async () => {
+          if (!form.fullName.trim() || !form.phone.trim()) throw new Error('Cần họ tên và số điện thoại.');
+          const room = roomId ? store.roomById(roomId) : undefined;
+          if (roomId && (!room || !['vacant', 'reserved'].includes(room.status) || store.activeContractForRoom(roomId))) {
+            throw new Error('Phòng không còn trống để cho thuê.');
+          }
+          const tenantId = await store.addTenant({
+            fullName: form.fullName.trim(),
+            phone: form.phone.trim(),
+            idNumber: form.idNumber.trim(),
+            note: form.note.trim(),
+          });
+          if (!tenantId) throw new Error('Không tạo được hồ sơ khách thuê.');
+          if (!backendUrl && roomId) await store.rentOut(roomId, tenantId, new Date().toISOString().slice(0, 10));
+          router.back();
+        })} />
       </ScrollView>
     </KeyboardAvoidingView>
   );

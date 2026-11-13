@@ -1,48 +1,63 @@
-# TroHome — Hướng dẫn trình diễn
+# TroHome — hướng dẫn chạy và trình diễn
 
-## Chạy ứng dụng
+## Trước khi chạy
 
-- `npm install` nếu chưa có thư viện.
-- `npm start`, sau đó mở bằng môi trường Expo tương thích SDK 58 hoặc nhấn W để mở web.
-- Dữ liệu demo được lưu trên thiết bị/trình duyệt. Không cần chạy MockAPI.
-- Chủ trọ mẫu: `admin` / `123456`. Đây là tài khoản trình diễn, không phải quản trị hệ thống.
-- Tạo tài khoản người thuê với email hợp lệ và mật khẩu ít nhất 8 ký tự.
+- Cài Node.js tương thích với phiên bản trong `package.json` và chạy `npm install` ở thư mục gốc.
+- Khởi động PostgreSQL trong pgAdmin. pgAdmin là công cụ quản lý; dịch vụ PostgreSQL vẫn phải đang chạy.
+- Kiểm tra `.env.local` có `EXPO_PUBLIC_API_URL=local` và `EXPO_PUBLIC_MARKETPLACE_ENABLED=true`. Không đưa mật khẩu database hoặc email thật vào tài liệu/nội dung trình chiếu.
+- Kiểm tra `backend/.env` trỏ đến đúng database phát triển. Không dùng database chứa dữ liệu thật để trình diễn hay kiểm thử.
 
-## Kịch bản trình diễn 5–7 phút
+## Khởi động ứng dụng
 
-1. Khám phá danh sách phòng, lọc theo giá/diện tích và tìm địa chỉ.
-2. Đăng ký người thuê, đăng nhập, lưu phòng yêu thích và gửi yêu cầu thuê phòng còn trống.
-3. Mở Yêu cầu thuê để xem trạng thái chờ xử lý. Phòng chưa bị giữ ngay khi gửi yêu cầu.
-4. Đăng xuất, đăng nhập chủ trọ mẫu, chấp nhận yêu cầu. Phòng chuyển sang giữ chỗ; các yêu cầu chờ khác của phòng bị từ chối.
-5. Từ yêu cầu đã chấp nhận, lập hợp đồng với người thuê đã được chọn. Kiểm tra ngày, giá thuê và tiền cọc.
-6. Lập hóa đơn cho phòng, nhập chỉ số điện nước. Thử chỉ số mới nhỏ hơn chỉ số cũ và hóa đơn trùng kỳ để minh họa kiểm tra dữ liệu.
-7. Xác nhận thu tiền, mở thống kê doanh thu theo tháng nhận tiền.
-8. Đăng nhập lại người thuê, kiểm tra hợp đồng, hóa đơn và thông báo. Tải lại ứng dụng để chứng minh dữ liệu được lưu.
+**Cách khuyến nghị, dùng hai terminal:**
 
-## Các điểm nghiệp vụ đã cải thiện
+1. Ở thư mục gốc, chạy `npm run dev:api`. Chờ thấy API lắng nghe ở cổng 3001 và database kết nối thành công.
+2. Mở terminal thứ hai, chạy `npm start`. Mở trên trình duyệt hoặc quét QR bằng Expo Go.
+3. Để mở trang quản trị, chạy `npm run dev:admin` ở terminal thứ ba.
 
-- Tách yêu cầu thuê khỏi hợp đồng và đặt cọc.
-- Chặn màn hình quản lý người thuê/phòng/hóa đơn mới đối với người không phải chủ trọ.
-- Người thuê chỉ xem hóa đơn của mình; không có quyền xác nhận thanh toán.
-- Không mở lại hóa đơn đã thu tiền.
-- Hóa đơn lưu đơn giá riêng; sửa giá điện nước của phòng không làm đổi tổng hóa đơn đã chốt.
-- Doanh thu tính từ thời điểm thanh toán theo múi giờ Việt Nam, không theo kỳ hóa đơn.
-- Lưu dữ liệu tuần tự, có thông báo lỗi; hoạt động trên web mà không cần SQLite.
-- Không tự động gửi dữ liệu người thuê lên dịch vụ MockAPI công khai trong luồng ứng dụng.
+`npm start` cũng có thể tự kiểm tra và khởi động API cục bộ nếu cấu hình đang dùng `EXPO_PUBLIC_API_URL=local`.
 
-## Kiểm tra
+Khi dùng Expo Go, điện thoại và máy tính cần cùng Wi‑Fi. Sau khi đổi mạng, dừng Expo, chạy lại `npm start` và quét QR mới. Phiên đăng nhập trên bản phát triển được xóa khi tải lại app; hãy đăng nhập lại sau khi quét QR.
 
-- `npx tsc --noEmit`
-- `npx expo lint`
-- `node --test tests/business.test.cjs`
-- `npx expo export --platform web`
+## Tài khoản trình diễn
 
-## Giới hạn cần trình bày trung thực
+- Tạo một tài khoản chủ trọ từ màn đăng ký. Nhập địa chỉ khu trọ và số phòng đăng ký. Chủ trọ có thể đăng nhập và quản lý ngay; admin không cần duyệt trước.
+- Tài khoản chủ trọ mới bắt đầu với **khu trọ trống, chưa có phòng**. Chủ trọ tự thêm phòng; số phòng tạo được không vượt giới hạn đã đăng ký.
+- Chủ trọ có thể tạo mã mời gắn với phòng. Người thuê đăng ký bằng mã mời và chọn đúng khu trọ; chủ trọ xác nhận yêu cầu trước khi người thuê được liên kết với phòng.
+- Tạo tài khoản admin theo hướng dẫn trong `ADMIN_GUIDE.md`. Không dùng mật khẩu mặc định trong tài liệu trình chiếu.
+- Chỉ dùng thông tin giả lập trong buổi kiểm tra.
 
-Đây là bản mẫu cục bộ, chưa phải hệ thống vận hành nhiều chủ trọ độc lập. Dữ liệu không đồng bộ giữa thiết bị; tài khoản chủ trọ trên cùng thiết bị cùng quản lý dữ liệu demo. Phân quyền phía ứng dụng không thay thế kiểm soát truy cập phía máy chủ.
+## Kịch bản trình diễn 7–10 phút
 
-Xác thực hiện tại là mô phỏng lưu trên thiết bị, còn mật khẩu dạng văn bản trong kho tài khoản. Không sử dụng mật khẩu thật hoặc thông tin cá nhân thật khi trình diễn. Cần thay bằng dịch vụ xác thực phía máy chủ trước khi sử dụng thực tế.
+1. **Khám phá tin trọ:** mở danh sách, lọc theo giá/diện tích, xem chi tiết tin và thông tin chủ trọ.
+2. **Gửi yêu cầu ban đầu:** từ một tin đang đăng, mở “Gửi yêu cầu thuê”, nhập tên, số điện thoại và lời nhắn. Yêu cầu không cần tài khoản; chủ trọ nhận thông báo trong mục “Yêu cầu thuê đã nhận”.
+3. **Đăng ký chủ trọ mới:** tạo tài khoản và khu trọ trống, cho thấy số phòng đăng ký là giới hạn chứ không phải số phòng được tạo sẵn. Thêm một phòng và tạo tin đăng.
+4. **Mã mời và xác nhận vào ở:** chủ trọ phát mã cho phòng; người thuê nhập mã và chọn khu trọ; chủ trọ xác nhận; người thuê đăng nhập và xem phòng đang thuê.
+5. **Hợp đồng và hóa đơn:** chủ trọ lập hợp đồng, tạo hóa đơn với chỉ số điện/nước; người thuê xem hóa đơn và báo đã giao tiền mặt; chủ trọ xác nhận, người thuê có lịch sử để đối chiếu.
+6. **Quản lý vận hành:** cho xem thống kê doanh thu theo tháng, yêu cầu chuyển đi của thành viên, nhắc hóa đơn quá hạn và màn quản trị tài khoản chủ trọ.
 
-Chưa triển khai gửi email khôi phục mật khẩu, trang quản trị/kiểm duyệt, phân quyền theo chủ sở hữu nhiều nhà trọ, thanh toán trực tuyến, thông báo đẩy, ký số, gia hạn có lịch sử và xuất PDF. Màn hình nhắc việc hiện hiển thị danh sách từ dữ liệu hiện có, chưa có trạng thái đã đọc.
+Nếu thiếu thời gian, trình diễn trọn một nhánh: **tin đăng → yêu cầu thuê → chủ trọ xử lý → hợp đồng → hóa đơn → xác nhận tiền mặt**. Không cần tạo dữ liệu thật; chuẩn bị tài khoản và dữ liệu giả lập trước buổi kiểm tra.
 
-Chỉ nên giới thiệu đúng phần đã chạy và kiểm tra; các phần trên thuộc hướng phát triển tiếp theo. Cần chạy thử kịch bản trên điện thoại thật trước buổi thi.
+## Kiểm tra chất lượng
+
+Chạy tại thư mục gốc:
+
+```bash
+npx expo lint
+npx tsc --noEmit
+npm --prefix backend run lint
+npm --prefix backend run typecheck
+npm --prefix backend test
+npm --prefix admin-web run build
+```
+
+Kiểm thử tích hợp PostgreSQL chỉ chạy trên database thử nghiệm `trohome_test` theo hướng dẫn trong `BACKEND_CONNECTION.md`. Không tự ý đổi target tích hợp sang database sử dụng thật.
+
+## Phạm vi hiện tại và giới hạn
+
+- Chủ trọ tự đăng ký; admin quản lý trạng thái tài khoản chủ trọ, tài khoản người dùng, tin đăng và báo cáo.
+- Thanh toán đang là tiền mặt do chủ trọ xác nhận; chưa có cổng thanh toán trực tuyến.
+- Thông báo hiện lưu trong ứng dụng; chưa triển khai gửi thông báo đẩy ra ngoài app.
+- Email xác minh/đặt lại mật khẩu cần cấu hình dịch vụ email ở backend trước khi trình diễn.
+- QR Expo Go là môi trường phát triển trong mạng nội bộ, chưa phải bản phát hành công khai.
+- Chỉ tuyên bố các luồng đã chạy trên cấu hình và thiết bị thực tế; kiểm thử giả lập không thay cho kiểm thử PostgreSQL/điện thoại.

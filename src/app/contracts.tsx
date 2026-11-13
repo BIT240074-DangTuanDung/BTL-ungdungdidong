@@ -1,9 +1,32 @@
-import { useState } from 'react';
-import { router } from 'expo-router';
-import { ScrollView, Pressable } from 'react-native';
-import { Text, View } from '@/components/Themed';
+import {
+  ScrollView,
+  StyleSheet,
+  View,
+} from 'react-native';
+import { Text } from '@/components/Themed';
 import { Card, PrimaryButton } from '@/components/ui';
-import { hub } from '@/components/RoomHub';
 import { useRental } from '@/context/RentalContext';
 import { formatVnd } from '@/lib/format';
-export default function Contracts(){const store=useRental();const [active,setActive]=useState(true);const host=store.userRole==='host';const list=store.contracts.filter(c=>(host||c.tenantId===store.currentTenantId)&&c.active===active);return <ScrollView contentContainerStyle={hub.page}><View style={hub.row}>{[true,false].map(v=><Pressable key={String(v)} onPress={()=>setActive(v)} style={{flex:1,padding:14,borderRadius:10,backgroundColor:active===v?'#0060DF':'#EAF3FF'}}><Text style={{textAlign:'center',color:active===v?'white':'#0060DF'}}>{v?'Đang có hiệu lực':'Đã kết thúc'}</Text></Pressable>)}</View>{list.map(c=><Card key={c.id}><Text style={hub.section}>HĐ · Phòng {store.roomById(c.roomId)?.code}</Text><Text>Người thuê: {store.tenantById(c.tenantId)?.fullName}</Text><Text style={hub.subtitle}>{c.startDate} → {c.endDate??'Không xác định'}</Text><Text style={hub.price}>{formatVnd(c.monthlyRent)}/tháng</Text></Card>)}{!list.length&&<Text style={hub.subtitle}>Chưa có hợp đồng trong mục này.</Text>}{host&&<PrimaryButton title="+ Lập hợp đồng" onPress={()=>router.push('/rooms')}/>}</ScrollView>;}
+
+export default function ContractsScreen() {
+  const { contracts, rooms, tenants, userRole, refresh } = useRental();
+  return <ScrollView contentContainerStyle={styles.page}>
+    <Text style={styles.title}>Hợp đồng thuê</Text>
+    <PrimaryButton title="Tải lại" tone="ghost" onPress={() => void refresh()}/>
+    {contracts.length === 0 ? <Card><Text>Chưa có hợp đồng thuê được liên kết với tài khoản này.</Text></Card> : contracts.map(contract => {
+      const room = rooms.find(row => row.id === contract.roomId);
+      const tenant = tenants.find(row => row.id === contract.tenantId);
+      return <Card key={contract.id}>
+        <View style={{ gap: 6 }}>
+          <Text style={styles.name}>Phòng {room?.code ?? '—'}</Text>
+          {userRole === 'host' && tenant ? <Text>Người thuê: {tenant.fullName} · {tenant.phone}</Text> : null}
+          <Text>Tiền thuê: {formatVnd(contract.monthlyRent)}/tháng</Text>
+          <Text>Bắt đầu: {new Date(contract.startDate).toLocaleDateString('vi-VN')}</Text>
+          {contract.endDate ? <Text>Kết thúc: {new Date(contract.endDate).toLocaleDateString('vi-VN')}</Text> : null}
+          <Text style={{ fontWeight: '700', color: contract.active ? '#16804A' : '#687385' }}>{contract.active ? 'Đang hiệu lực' : 'Đã kết thúc'}</Text>
+        </View>
+      </Card>;
+    })}
+  </ScrollView>;
+}
+const styles = StyleSheet.create({ page: { padding: 18, gap: 12, width: '100%', maxWidth: 700, alignSelf: 'center' }, title: { fontSize: 24, fontWeight: '800' }, name: { fontSize: 18, fontWeight: '700' } });

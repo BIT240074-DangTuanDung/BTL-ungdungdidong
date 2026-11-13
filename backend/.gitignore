@@ -6,3 +6,6 @@ dist/
 !.env.example
 coverage/
 .seed-accounts.local.json
+
+uploads/
+.dev-api.log
