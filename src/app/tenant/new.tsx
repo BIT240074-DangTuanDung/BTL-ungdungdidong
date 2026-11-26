@@ -1,6 +1,4 @@
-import {
-  router,
-  useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { KeyboardAvoidingView,
   Platform,
@@ -16,6 +14,8 @@ import { FieldLabel, PrimaryButton } from '@/components/ui';
 import { useRental } from '@/context/RentalContext';
 import { backendUrl } from '@/lib/backend';
 import { useSaveAction } from '@/hooks/useSaveAction';
+import { backOrReplace } from '@/lib/navigation';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 
 export default function NewTenantScreen() {
   const { roomId } = useLocalSearchParams<{ roomId?: string }>();
@@ -31,6 +31,7 @@ export default function NewTenantScreen() {
     idNumber: '',
     note: '',
   });
+  const { markSaved } = useUnsavedChanges(Object.values(form).some(Boolean), saving);
 
   if (store.userRole !== 'host') return <Text style={{padding:24}}>Chỉ chủ trọ được truy cập mục này.</Text>;
 
@@ -69,7 +70,7 @@ export default function NewTenantScreen() {
           multiline
           style={[input(card, border, text), { minHeight: 80, textAlignVertical: 'top' }]}
         />
-        <PrimaryButton title={saving ? 'Đang lưu…' : roomId ? 'Lưu và cho thuê phòng' : 'Lưu khách thuê'} disabled={saving} onPress={() => void save(async () => {
+        <PrimaryButton title={saving ? 'Đang lưu…' : roomId && !backendUrl ? 'Lưu và cho thuê phòng' : 'Lưu khách thuê'} disabled={saving} onPress={() => void save(async () => {
           if (!form.fullName.trim() || !form.phone.trim()) throw new Error('Cần họ tên và số điện thoại.');
           const room = roomId ? store.roomById(roomId) : undefined;
           if (roomId && (!room || !['vacant', 'reserved'].includes(room.status) || store.activeContractForRoom(roomId))) {
@@ -83,7 +84,8 @@ export default function NewTenantScreen() {
           });
           if (!tenantId) throw new Error('Không tạo được hồ sơ khách thuê.');
           if (!backendUrl && roomId) await store.rentOut(roomId, tenantId, new Date().toISOString().slice(0, 10));
-          router.back();
+          markSaved();
+          backOrReplace('/tenants');
         })} />
       </ScrollView>
     </KeyboardAvoidingView>

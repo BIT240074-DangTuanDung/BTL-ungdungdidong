@@ -1,0 +1,20 @@
+export type BackendFeatures = {
+  marketplace: boolean;
+  campaigns: boolean;
+  promotionEngine?: boolean;
+  campaignSaveForReview?: boolean;
+  residentAdvertisementContacts?: boolean;
+  campaignBilling: boolean;
+  referralPrograms: boolean;
+  referralSettlement: boolean;
+  contractTermsRead: boolean;
+  contractTermsWrite: boolean;
+  roommateInvitations?: boolean;
+  accountDeletion?: boolean;
+  contractSigning?: boolean;
+  requestReplay?: boolean;
+  invoiceRetrySafe?: boolean;
+  roomRentalBilling?: boolean;
+  tenancyReviews?: boolean;
+  tenancySigning?: boolean;
+};

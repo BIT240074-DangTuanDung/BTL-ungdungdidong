@@ -16,7 +16,7 @@
 4. Terminal 2: `npm start`.
 5. Trang quản trị (tùy chọn): `npm run dev:admin`.
 
-Hướng dẫn trình diễn và tài khoản nằm trong [DEMO.md](DEMO.md) và [ADMIN_GUIDE.md](ADMIN_GUIDE.md).
+Xem [hướng dẫn QA](docs/QA_SETUP.md), [Admin Web](admin-web/README.md) và [dữ liệu demo](backend/SEED_GUIDE.md).
 
 ## Luồng nghiệp vụ chính
 
@@ -38,6 +38,10 @@ npm --prefix admin-web run build
 ```
 
 Kiểm thử PostgreSQL phải dùng riêng database `trohome_test`; xem hướng dẫn tích hợp trong `BACKEND_CONNECTION.md`.
+
+## Tiến độ hiện tại
+
+Backend chính phục vụ trên cổng 3001. NV-01 và DI-01 đã triển khai trên QA độc lập `127.0.0.1:55432/trohome_test` và đang chờ nghiệm thu trên iPhone XS. Dùng PostgreSQL QA cho các thử nghiệm có ghi dữ liệu. [Thông tin triển khai và checklist nghiệm thu](docs/6A24B4_QA_REPORT.md)
 
 ## Giới hạn hiện tại
 

@@ -1,1 +1,1 @@
-export { HostDashboard as default } from '@/components/HomeScreens';
+export { HostManagement as default } from '@/components/HomeScreens';

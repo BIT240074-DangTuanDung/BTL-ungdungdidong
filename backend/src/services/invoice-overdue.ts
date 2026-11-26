@@ -1,65 +1,82 @@
-import type { PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { lockRoom } from './access';
-import { notify } from './notifications';
-import { releaseResident, transactionOptions } from './rental';
 
-const utcDay = (date: Date) => new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+const pageSize = 100;
 
-/** Marks overdue bills, alerts the host, and closes an unpaid stay after 30 days without an accepted/pending reason. */
 export async function processOverdueInvoices(db: PrismaClient, now = new Date()) {
-  const today = utcDay(now);
-  const candidates = await db.invoice.findMany({
-    where: {
-      status: { in: ['unpaid', 'overdue'] },
-      dueDate: { lt: today },
-      contract: { is: { active: true } },
-    },
-    select: { id: true, roomId: true, contractId: true, tenantId: true },
-    orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
-    take: 100,
-  });
-  let overdueCount = 0, removedCount = 0;
-  for (const candidate of candidates) {
-    const outcome = await db.$transaction(async tx => {
-      await lockRoom(tx, candidate.roomId);
-      const invoice = await tx.invoice.findUnique({ where: { id: candidate.id }, include: {
-        room: { include: { property: { select: { ownerId: true } } } },
-        tenant: { select: { fullName: true, user: { select: { id: true } } } },
-      } });
-      if (!invoice || invoice.status === 'paid' || invoice.dueDate >= today) return { overdue: false, removed: false };
-      let becameOverdue = false;
-      if (invoice.status === 'unpaid') {
-        const changed = await tx.invoice.updateMany({ where: { id: invoice.id, status: 'unpaid' }, data: { status: 'overdue' } });
-        if (changed.count === 1) {
-          becameOverdue = true;
-          await notify(tx, { userId: invoice.room.property.ownerId, eventKey: `invoice:${invoice.id}:overdue`, type: 'invoice', title: 'Hóa đơn quá hạn', body: `Hóa đơn kỳ ${invoice.period} của phòng ${invoice.room.code} đã quá hạn.`, route: `/invoice/${invoice.id}` });
-          if (invoice.tenant.user) await notify(tx, { userId: invoice.tenant.user.id, eventKey: `invoice:${invoice.id}:overdue:tenant`, type: 'invoice', title: 'Hóa đơn đã quá hạn', body: `Hóa đơn phòng ${invoice.room.code}, kỳ ${invoice.period} đã quá hạn. Nếu có lý do, hãy gửi giải trình để chủ trọ xem xét.`, route: `/invoice/${invoice.id}` });
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const threshold = new Date(today);
+  threshold.setUTCDate(threshold.getUTCDate() - 30);
+
+  // Fix the scan window using the database clock. New invoices can wait for the next run.
+  const [{ startedAt }] = await db.$queryRaw<{ startedAt: Date }[]>`SELECT statement_timestamp() AS "startedAt"`;
+  let after: string | undefined;
+  let overdueCount = 0;
+  let warningCount = 0;
+
+  for (;;) {
+    // Skip previously delivered milestones before locking rooms. The UUID key never
+    // moves when a payment, due date or status changes.
+    const page: { id: string; roomId: string }[] = await db.$queryRaw`
+      SELECT i.id, i."roomId" FROM "Invoice" i
+      JOIN "Room" r ON r.id = i."roomId"
+      JOIN "Property" p ON p.id = r."propertyId"
+      WHERE i."createdAt" <= ${startedAt} AND i."dueDate" < ${today}
+        ${after ? Prisma.sql`AND i.id > ${after}::uuid` : Prisma.empty}
+        AND (i.status = 'unpaid' OR (i.status = 'overdue' AND i."dueDate" <= ${threshold}
+          AND NOT EXISTS (SELECT 1 FROM "Notification" n WHERE n."userId" = p."ownerId"
+            AND n."eventKey" = 'invoice:' || i.id::text || ':overdue-30')))
+      ORDER BY i.id LIMIT ${pageSize}`;
+
+    for (const candidate of page) {
+      const result = await db.$transaction(async tx => {
+        // Payment confirmation uses the same lock. Re-read after acquiring it.
+        await lockRoom(tx, candidate.roomId);
+        const invoice = await tx.invoice.findUnique({
+          where: { id: candidate.id },
+          select: {
+            status: true, dueDate: true, period: true,
+            room: { select: { code: true, property: { select: { ownerId: true } } } },
+            tenant: { select: { user: { select: { id: true } } } },
+            payments: { where: { status: 'pending' }, select: { id: true }, take: 1 },
+            latePaymentReason: { select: { status: true } },
+          },
+        });
+        if (!invoice || invoice.status === 'paid' || invoice.dueDate >= today) return;
+        const { id } = candidate;
+        const ownerId = invoice.room.property.ownerId;
+        const route = `/invoice/${id}`;
+        const subject = `Hóa đơn kỳ ${invoice.period} của phòng ${invoice.room.code}`;
+        const newlyOverdue = invoice.status === 'unpaid';
+        if (newlyOverdue) {
+          await tx.invoice.update({ where: { id }, data: { status: 'overdue' } });
+          const notice = { userId: ownerId, eventKey: `invoice:${id}:overdue`, type: 'invoice',
+            title: 'Hóa đơn quá hạn', body: `${subject} đã quá hạn.`, route };
+          const notices = [notice];
+          if (invoice.tenant.user) notices.push({ ...notice, userId: invoice.tenant.user.id,
+            eventKey: `invoice:${id}:overdue:tenant`, body: `${notice.body} Nếu có lý do, hãy gửi giải trình để chủ trọ xem xét.` });
+          await tx.notification.createMany({ data: notices, skipDuplicates: true });
         }
-      }
-      const removeAfter = new Date(invoice.dueDate);
-      removeAfter.setUTCDate(removeAfter.getUTCDate() + 30);
-      if (removeAfter > today) return { overdue: becameOverdue, removed: false };
-      const explanation = await tx.invoiceLatePaymentReason.findUnique({ where: { invoiceId: invoice.id }, select: { status: true } });
-      if (explanation && explanation.status !== 'rejected') return { overdue: becameOverdue, removed: false };
-      const pendingPayment = await tx.payment.findFirst({ where: { invoiceId: invoice.id, status: 'pending' }, select: { id: true } });
-      if (pendingPayment) return { overdue: becameOverdue, removed: false };
-      const contract = await tx.contract.findFirst({ where: { id: invoice.contractId, roomId: invoice.roomId, tenantId: invoice.tenantId, active: true } });
-      const stay = await tx.tenancy.findFirst({ where: { roomId: invoice.roomId, tenantId: invoice.tenantId, endedAt: null }, select: { id: true } });
-      if (!contract || !stay) return { overdue: becameOverdue, removed: false };
-      const endDate = contract.startDate >= today ? contract.startDate : today;
-      const changed = await tx.contract.updateMany({ where: { id: contract.id, active: true }, data: { active: false, endDate } });
-      if (!changed.count) return { overdue: becameOverdue, removed: false };
-      await releaseResident(tx, invoice.roomId, invoice.tenantId);
-      await tx.rentalRequest.updateMany({ where: { contractId: contract.id, status: 'pending' }, data: { status: 'cancelled' } });
-      await tx.inquiry.updateMany({ where: { roomId: invoice.roomId, status: 'accepted', user: { tenantId: invoice.tenantId } }, data: { status: 'cancelled' } });
-      await tx.auditLog.create({ data: { actorId: invoice.room.property.ownerId, action: 'tenancy.ended_overdue', entityType: 'Invoice', entityId: invoice.id, details: { tenantId: invoice.tenantId, roomId: invoice.roomId, dueDate: invoice.dueDate.toISOString().slice(0, 10) } } });
-      const message = `Lưu trú của ${invoice.tenant.fullName} tại phòng ${invoice.room.code} đã tự động kết thúc vì hóa đơn quá hạn hơn 30 ngày và không có lý do được chấp nhận.`;
-      await notify(tx, { userId: invoice.room.property.ownerId, eventKey: `invoice:${invoice.id}:stay-ended`, type: 'invoice', title: 'Đã kết thúc lưu trú do quá hạn', body: message, route: `/invoice/${invoice.id}` });
-      if (invoice.tenant.user) await notify(tx, { userId: invoice.tenant.user.id, eventKey: `invoice:${invoice.id}:stay-ended`, type: 'invoice', title: 'Lưu trú đã kết thúc', body: `Lưu trú tại phòng ${invoice.room.code} đã kết thúc do hóa đơn quá hạn hơn 30 ngày và không có lý do được chấp nhận. Hãy liên hệ chủ trọ nếu cần hỗ trợ.`, route: `/invoice/${invoice.id}` });
-      return { overdue: becameOverdue, removed: true };
-    }, transactionOptions);
-    if (outcome.overdue) overdueCount += 1;
-    if (outcome.removed) removedCount += 1;
+
+        let warnings = 0;
+        if (invoice.dueDate <= threshold) {
+          const message = [`${subject} đã quá hạn từ 30 ngày.`];
+          if (invoice.payments.length) message.push('Có khoản thanh toán đang chờ xác nhận.');
+          if (invoice.latePaymentReason?.status === 'pending') message.push('Có giải trình đang chờ xem xét.');
+          message.push('Vui lòng kiểm tra hóa đơn và quyết định bước xử lý tiếp theo.');
+          const inserted = await tx.notification.createMany({ data: {
+            userId: ownerId, eventKey: `invoice:${id}:overdue-30`, type: 'invoice',
+            title: 'Cảnh báo hóa đơn quá hạn 30 ngày', body: message.join(' '), route,
+          }, skipDuplicates: true });
+          warnings = inserted.count;
+        }
+        return { newlyOverdue, warnings };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+      if (result?.newlyOverdue) overdueCount++;
+      warningCount += result?.warnings ?? 0;
+    }
+    if (page.length < pageSize) break;
+    after = page[page.length - 1].id;
   }
-  return { overdueCount, removedCount };
+  return { overdueCount, warningCount };
 }

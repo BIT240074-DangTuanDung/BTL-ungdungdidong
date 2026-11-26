@@ -1,8 +1,9 @@
 import {
   useCallback,
-  useEffect,
   useMemo,
+  useRef,
   useState } from 'react';
+import { useFocusEffect } from 'expo-router';
 import { FlatList,
   View,
 } from 'react-native';
@@ -36,22 +37,26 @@ export default function PaymentsScreen() {
   const [loading, setLoading] = useState(false);
   const [savingId, setSavingId] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const loadId = useRef(0);
+  const reviewLock = useRef(false);
 
   const load = useCallback(async () => {
     if (!backendUrl) { setError('Đối chiếu thanh toán cần kết nối máy chủ.'); return; }
+    const id = ++loadId.current;
     setLoading(true); setError('');
-    try { setItems(await list<Payment>('/payments')); }
-    catch (e) { setError(e instanceof Error ? e.message : 'Không tải được lịch sử thanh toán.'); }
-    finally { setLoading(false); }
+    try {
+      const result = await list<Payment>('/payments');
+      if (loadId.current === id) setItems(result);
+    } catch {
+      if (loadId.current === id) setError('Chưa tải được lịch sử thanh toán. Vui lòng thử lại.');
+    } finally { if (loadId.current === id) setLoading(false); }
   }, []);
 
-  useEffect(() => {
-    if (!backendUrl) return;
-    let active = true;
-    void list<Payment>('/payments').then(value => { if (active) setItems(value); })
-      .catch(e => { if (active) setError(e instanceof Error ? e.message : 'Không tải được lịch sử thanh toán.'); });
-    return () => { active = false; };
-  }, []);
+  useFocusEffect(useCallback(() => {
+    void load();
+    return () => { loadId.current++; };
+  }, [load]));
 
   const monthlyStats = useMemo(() => {
     if (isHost) return [];
@@ -79,14 +84,20 @@ export default function PaymentsScreen() {
   }, [isHost, items, invoices, rooms]);
 
   async function review(paymentId: string, status: 'confirmed' | 'rejected') {
-    if (savingId) return;
-    setSavingId(paymentId); setError('');
+    if (reviewLock.current) return;
+    reviewLock.current = true;
+    setSavingId(paymentId); setError(''); setNotice('');
     try {
-      await request(`/payments/${paymentId}/review`, 'PATCH', { status });
+      const saved = await request<Pick<Payment, 'status' | 'confirmedAt' | 'note'>>(`/payments/${paymentId}/review`, 'PATCH', { status });
+      setItems(items => items.map(item => item.id === paymentId ? { ...item, ...saved } : item));
+      setNotice(status === 'confirmed' ? 'Đã xác nhận thu tiền.' : 'Đã lưu kết quả đối soát.');
+      if (status === 'confirmed') {
+        await store.refresh().catch(() => setNotice('Đã xác nhận thu tiền. Hãy tải lại dữ liệu để xem hóa đơn và doanh thu mới nhất.'));
+      }
+    } catch {
       await load();
-      if (status === 'confirmed') await store.refresh();
-    } catch (e) { setError(e instanceof Error ? e.message : 'Không cập nhật được báo cáo thanh toán.'); }
-    finally { setSavingId(''); }
+      setError('Chưa thể xác nhận kết quả. Kiểm tra trạng thái mới nhất trước khi thử lại.');
+    } finally { reviewLock.current = false; setSavingId(''); }
   }
 
   return <FlatList
@@ -99,6 +110,8 @@ export default function PaymentsScreen() {
       <Text style={hub.title}>{isHost ? 'Đối chiếu thanh toán' : 'Thống kê thanh toán'}</Text>
       <Text style={hub.subtitle}>{isHost ? 'Kiểm tra các báo cáo tiền mặt người thuê gửi và xác nhận khoản đã nhận.' : 'Đối chiếu tiền đã được chủ trọ xác nhận với các khoản bạn đã báo.'}</Text>
       {!!error && <Text accessibilityRole="alert" style={{ color: '#B42318' }}>{error}</Text>}
+      {!!error && <PrimaryButton title="Tải lại lịch sử" tone="ghost" disabled={loading || !!savingId} onPress={() => void load()} />}
+      {!!notice && <Text accessibilityLiveRegion="polite" style={{ color: '#16804A' }}>{notice}</Text>}
       {!isHost && monthlyStats.map(([month, row]) => <Card key={month}>
         <Text style={hub.section}>Tháng {month}</Text>
         <Text>Đã xác nhận: {formatVnd(row.confirmed)}</Text>
@@ -106,9 +119,9 @@ export default function PaymentsScreen() {
       </Card>)}
       {isHost && items.some(item => item.status === 'pending') && <Text style={{ fontWeight: '700' }}>Có {items.filter(item => item.status === 'pending').length} báo cáo cần xử lý.</Text>}
     </View>}
-    ListEmptyComponent={<Text>{loading ? 'Đang tải…' : isHost ? 'Chưa có báo cáo thanh toán.' : 'Chưa có dữ liệu thanh toán.'}</Text>}
+    ListEmptyComponent={!error ? <Text>{loading ? 'Đang tải…' : isHost ? 'Chưa có báo cáo thanh toán.' : 'Chưa có dữ liệu thanh toán.'}</Text> : undefined}
     renderItem={({ item }) => <Card>
-      <Text style={hub.section}>Phòng {store.roomById(item.invoice.roomId)?.code} · {item.invoice.period}</Text>
+      <Text style={hub.section}>{store.roomById(item.invoice.roomId)?.code || 'Phòng chưa xác định'} · Kỳ {item.invoice.period}</Text>
       <Text style={hub.price}>{formatVnd(Number(item.amount))}</Text>
       <Text>{item.method === 'cash' ? 'Tiền mặt' : 'Chuyển khoản'}{isHost && item.recordedBy?.fullName ? ` · Báo bởi ${item.recordedBy.fullName}` : ''}</Text>
       <Text style={hub.subtitle}>{item.status === 'pending' ? 'Người thuê báo đã trả · Chờ xác nhận' : item.status === 'confirmed' ? 'Đã xác nhận' : 'Chưa được xác nhận'} · {new Date(item.confirmedAt ?? item.createdAt).toLocaleString('vi-VN')}</Text>

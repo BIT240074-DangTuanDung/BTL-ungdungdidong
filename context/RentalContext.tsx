@@ -1,8 +1,9 @@
-import { backendUrl, list, roomNumbers, clearSession, loginRemote, loadPublic, loadRemote, request, restoreSession, BackendError } from '@/lib/backend';
+import { actionAlert, clearActionFeedback } from '@/lib/action-feedback';
+import { backendUrl, list, roomNumbers, invoiceNumbers, clearSession, loginRemote, logoutRemote, loadPublic, loadRemote, loadSavedUser, request, requestWithReplayKey, BackendError } from '@/lib/backend';
+import type { TermsDraft } from '@/lib/contract-terms';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { Alert } from 'react-native';
 import { initDatabase, loadAppData, saveAppData } from '@/lib/database';
 import { validateInvoice } from '@/lib/business';
 import { createId } from '@/lib/ids';
@@ -82,6 +83,8 @@ function applyMigrations(data: AppData): AppData {
   };
 }
 
+type RepairInput = Pick<RepairRequest, 'roomId' | 'description' | 'images'> & { tenantId?: string };
+
 type RentalContextValue = AppData & {
   adminUsers: User[];
   refreshUsers: () => Promise<void>;
@@ -89,9 +92,13 @@ type RentalContextValue = AppData & {
   moderateRoom: (id: string, listed: boolean) => Promise<void>;
   bookViewing: (roomId: string, scheduledAt: string) => Promise<void>;
   updateViewing: (id: string, status: 'confirmed' | 'completed' | 'cancelled') => Promise<void>;
-  saveProperty: (name: string, address: string, id?: string) => Promise<void>;
+  saveProperty: (input: Pick<AppData['properties'][number], 'name' | 'address' | 'description' | 'amenities'>, id?: string, replayKey?: string) => Promise<void>;
   refresh: () => Promise<void>;
   ready: boolean;
+  sessionError: string;
+  retrySession: () => void;
+  dataError: string;
+  dataLoading: boolean;
   currentUser: User | null;
   userRole: UserRole;
   currentTenantId?: string;
@@ -103,7 +110,7 @@ type RentalContextValue = AppData & {
   setUserRole: (role: UserRole, tenantId?: string) => void;
   toggleFavorite: (roomId: string) => Promise<void>;
   property: AppData['properties'][number] | undefined;
-  addRoom: (input: Omit<Room, 'id' | 'propertyId'> & {propertyId?:string}) => void | Promise<void>;
+  addRoom: (input: Omit<Room, 'id' | 'propertyId'> & {propertyId?:string}) => string | Promise<string>;
   updateRoom: (id: string, patch: Partial<Room>) => Promise<void>;
   uploadRoomImage: (id:string, base64:string) => Promise<void>;
   deleteRoom: (id: string) => void | Promise<void>;
@@ -111,20 +118,22 @@ type RentalContextValue = AppData & {
   updateTenant: (id: string, patch: Partial<Tenant>) => void;
   rentOut: (roomId: string, tenantId: string, startDate: string) => Promise<void>;
   createContract: (input: {
+    inquiryId?: string;
+    terms?: TermsDraft;
     roomId: string;
     tenantId: string;
     startDate: string;
     endDate?: string;
-    monthlyRent: number;
+    monthlyRent: number | string;
     deposit: number;
   }) => Promise<void>;
   vacateRoom: (roomId: string) => Promise<void>;
   setRoomStatus: (roomId: string, status: RoomStatus, listed?: boolean) => Promise<void>;
-  addInvoice: (input: Omit<Invoice, 'id' | 'createdAt' | 'paidAt'>) => Promise<void>;
+  addInvoice: (input: Omit<Invoice, 'id' | 'createdAt' | 'paidAt'>, retrySafe?: boolean, contractId?: string, roomRentalId?: string) => Promise<void>;
   setInvoiceStatus: (id: string, status: InvoiceStatus, payment?: { method: 'cash'; idempotencyKey: string; note?: string }) => Promise<void>;
   addInquiry: (input: Omit<Inquiry, 'id' | 'createdAt' | 'status'>) => Promise<void>;
   markInquiryContacted: (id: string) => Promise<void>;
-  addRepairRequest: (input: Omit<RepairRequest, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => Promise<void>;
+  addRepairRequest: (input: RepairInput) => Promise<void>;
   updateRepairStatus: (id: string, status: RepairStatus) => Promise<void>;
   resolveInquiry: (id: string, status: 'accepted' | 'rejected' | 'cancelled') => Promise<void>;
   resetDemo: () => void;
@@ -135,66 +144,95 @@ type RentalContextValue = AppData & {
 
 const RentalContext = createContext<RentalContextValue | null>(null);
 
+const emptyData: AppData = {
+  properties: [], rooms: [], tenants: [], contracts: [], invoices: [], inquiries: [],
+  repairRequests: [], viewings: [], isPremiumUser: false,
+};
+const partialDataMessage = 'Chưa tải đủ dữ liệu. Phiên đăng nhập vẫn còn hiệu lực.';
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.';
+
 export function RentalProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<AppData>(backendUrl ? {properties:[],rooms:[],tenants:[],contracts:[],invoices:[],inquiries:[],repairRequests:[],isPremiumUser:false} : seedData);
+  const [data, setData] = useState<AppData>(backendUrl ? emptyData : seedData);
   const [adminUsers, setAdminUsers] = useState<User[]>([]);
   const [ready, setReady] = useState(!backendUrl);
+  const [sessionError, setSessionError] = useState('');
+  const [sessionAttempt, setSessionAttempt] = useState(0);
+  const [dataError, setDataError] = useState('');
+  const [dataLoading, setDataLoading] = useState(false);
+  const dataLoadId = useRef(0);
   const [db, setDb] = useState<any>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const authenticatedRef = useRef(false);
+  const activeUserId = useRef<string | undefined>(undefined);
+  const favoriteWrites = useRef(new Set<string>());
   const [userRole, setUserRoleState] = useState<UserRole>('viewer'); // Mặc định là Người xem
   const [currentTenantId, setCurrentTenantId] = useState<string | undefined>(undefined);
+
+  const setAccount = useCallback((user: User | null) => {
+    if (activeUserId.current !== user?.id) clearActionFeedback();
+    activeUserId.current = user?.id;
+    setCurrentUser(user);
+    setUserRoleState(user?.role ?? 'viewer');
+    setCurrentTenantId(user?.tenantId);
+  }, []);
+
+  const clearAccount = useCallback(() => {
+    dataLoadId.current += 1;
+    setAccount(null);
+    setAdminUsers([]);
+    setDataError('');
+    setDataLoading(false);
+    if (backendUrl) setData(emptyData);
+  }, [setAccount]);
+
+  const loadAccountData = useCallback(async (user: User) => {
+    const loadId = ++dataLoadId.current;
+    setDataLoading(true);
+    let partial = false;
+    try {
+      const loaded = await loadRemote(user, () => { partial = true; });
+      if (activeUserId.current !== user.id || dataLoadId.current !== loadId) return;
+      setData(loaded.data);
+      setAccount(loaded.user);
+      setDataError(partial ? partialDataMessage : '');
+    } catch (error) {
+      if (activeUserId.current === user.id && dataLoadId.current === loadId) setDataError(errorMessage(error));
+    } finally {
+      if (dataLoadId.current === loadId) setDataLoading(false);
+    }
+  }, [setAccount]);
+
+  const retrySession = useCallback(() => {
+    setReady(false);
+    setSessionError('');
+    setSessionAttempt(attempt => attempt + 1);
+  }, []);
 
   useEffect(() => {
     if (!backendUrl) return;
     let cancelled = false;
     const bootstrap = async () => {
       try {
-        // Expo Go QR previews are shared development sessions. Always open the
-        // sign-in screen instead of silently restoring a previously used account.
-        if (__DEV__) await clearSession();
-        const hasRememberedSession = __DEV__ ? false : await restoreSession();
-        if (hasRememberedSession) {
-          try {
-            const user = await request<User>('/auth/me');
-            const loaded = await loadRemote(user);
-            if (!cancelled) {
-              authenticatedRef.current = true;
-              setData(loaded.data); setCurrentUser(loaded.user); setUserRoleState(user.role); setCurrentTenantId(user.tenantId);
-              return;
-            }
-          } catch (error) {
-            if (error instanceof BackendError && error.status === 401) await clearSession();
-            else throw error;
-          }
+        const user = await loadSavedUser();
+        if (!cancelled && user) {
+          setAccount(user);
+          void loadAccountData(user);
         }
-        const publicData = await loadPublic();
-        if (!cancelled && !authenticatedRef.current) setData(publicData);
       } catch (error) {
-        if (!cancelled) Alert.alert('Chưa tải được dữ liệu', error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.');
+        if (!cancelled) setSessionError(errorMessage(error));
       } finally {
         if (!cancelled) setReady(true);
       }
     };
     void bootstrap();
     return () => { cancelled = true; };
-  }, []);
+  }, [loadAccountData, sessionAttempt, setAccount]);
 
   const login = useCallback(async (username: string, password: string, rememberSession = false): Promise<User | null> => {
     if (backendUrl) {
-      authenticatedRef.current = true;
-      try {
-        const user = await loginRemote(username.trim().toLowerCase(), password, rememberSession);
-        const loaded = await loadRemote(user);
-        setData(loaded.data); setCurrentUser(loaded.user); setUserRoleState(user.role); setCurrentTenantId(user.tenantId);
-        return loaded.user;
-      } catch (e) {
-        authenticatedRef.current = false;
-        await clearSession();
-        void loadPublic().then(setData).catch(() => {});
-        Alert.alert('Không thể đăng nhập', e instanceof Error ? e.message : 'Lỗi kết nối');
-        return null;
-      }
+      const user = await loginRemote(username.trim().toLowerCase(), password, rememberSession);
+      setAccount(user);
+      void loadAccountData(user);
+      return user;
     }
     const name = username.trim().toLowerCase();
 
@@ -210,7 +248,7 @@ export function RentalProvider({ children }: { children: ReactNode }) {
     }
 
     return null;
-  }, []);
+  }, [loadAccountData, setAccount]);
 
   const register = useCallback(
     async (input: Omit<User, 'id'> & { invitation?: { propertyId: string; code: string }; propertyAddress?: string; propertyRoomCount?: number }): Promise<User | null> => {
@@ -246,18 +284,14 @@ export function RentalProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    setAdminUsers([]);
     if (backendUrl) {
-      await request('/auth/logout','POST').catch(() => undefined);
-      await clearSession();
-      authenticatedRef.current = false;
-      setData({properties:[],rooms:[],tenants:[],contracts:[],invoices:[],inquiries:[],repairRequests:[],viewings:[],isPremiumUser:false});
-      void loadPublic().then(setData).catch((error) => Alert.alert('Chưa tải được danh sách phòng', error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.'));
+      const revoke = logoutRemote().catch(() => undefined);
+      clearAccount();
+      await revoke;
+    } else {
+      clearAccount();
     }
-    setCurrentUser(null);
-    setUserRoleState('viewer');
-    setCurrentTenantId(undefined);
-  }, []);
+  }, [clearAccount]);
 
   const updateProfile = useCallback(async (input: { fullName?: string; phone?: string; email?: string }) => {
     if (!currentUser) throw new Error('Vui lòng đăng nhập lại.');
@@ -295,12 +329,7 @@ export function RentalProvider({ children }: { children: ReactNode }) {
     if (backendUrl) {
       await request('/auth/change-password', 'POST', { currentPassword, newPassword });
       await clearSession();
-      authenticatedRef.current = false;
-      setCurrentUser(null);
-      setCurrentTenantId(undefined);
-      setUserRoleState('viewer');
-      setData({properties:[],rooms:[],tenants:[],contracts:[],invoices:[],inquiries:[],repairRequests:[],viewings:[],isPremiumUser:false});
-      void loadPublic().then(setData).catch(() => {});
+      clearAccount();
       return;
     }
     if (newPassword.length < 8) throw new Error('Mật khẩu mới phải có ít nhất 8 ký tự.');
@@ -313,7 +342,7 @@ export function RentalProvider({ children }: { children: ReactNode }) {
     } catch {
       throw new Error('Không lưu được mật khẩu vào thiết bị. Vui lòng thử lại.');
     }
-  }, [currentUser]);
+  }, [clearAccount, currentUser]);
 
   const setUserRole = useCallback((role: UserRole, tenantId?: string) => {
     if (currentUser?.role !== role) return;
@@ -384,7 +413,7 @@ export function RentalProvider({ children }: { children: ReactNode }) {
     saveQueue.current = saveQueue.current.catch(() => {}).then(async () => {
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(data));
       if (db) await saveAppData(db, data);
-    }).catch(() => Alert.alert('Chưa lưu được dữ liệu', 'Vui lòng kiểm tra dung lượng thiết bị và thử lại.'));
+    }).catch(() => actionAlert('Chưa lưu được dữ liệu', 'Vui lòng kiểm tra dung lượng thiết bị và thử lại.'));
   }, [data, ready, db]);
 
   const roleRef = useRef(userRole);
@@ -395,7 +424,7 @@ export function RentalProvider({ children }: { children: ReactNode }) {
 
   const addRoom = useCallback(
     (input: Omit<Room, 'id' | 'propertyId'> & {propertyId?:string}) => {
-      if (currentUser?.role !== 'host' || userRole !== 'host') return;
+      if (currentUser?.role !== 'host' || userRole !== 'host') throw new Error('Chỉ chủ trọ được tạo phòng.');
       const id = createId('room');
       const propertyId = input.propertyId ?? data.properties[0]?.id ?? 'prop_bt';
       const newRoom: Room = { ...input, id, propertyId };
@@ -404,7 +433,7 @@ export function RentalProvider({ children }: { children: ReactNode }) {
         ...prev,
         rooms: [...prev.rooms, newRoom],
       }));
-
+      return id;
     },
     [mutate, data.properties, currentUser, userRole]
   );
@@ -464,7 +493,7 @@ export function RentalProvider({ children }: { children: ReactNode }) {
       tenantId: string;
       startDate: string;
       endDate?: string;
-      monthlyRent: number;
+      monthlyRent: number | string;
       deposit: number;
     }) => {
       if (roleRef.current !== 'host') throw new Error('Chỉ chủ trọ được lập hợp đồng.');
@@ -477,7 +506,7 @@ export function RentalProvider({ children }: { children: ReactNode }) {
         tenantId: input.tenantId,
         startDate: input.startDate,
         endDate: input.endDate,
-        monthlyRent: input.monthlyRent,
+        monthlyRent: Number(input.monthlyRent),
         deposit: 0,
         active: true,
       };
@@ -491,14 +520,16 @@ export function RentalProvider({ children }: { children: ReactNode }) {
   );
 
   const addRepairRequest = useCallback(
-    async (input: Omit<RepairRequest, 'id' | 'createdAt' | 'updatedAt' | 'status'>) => {
-      if (currentUser?.role !== 'tenant' || input.tenantId !== currentUser.tenantId) throw new Error('Tài khoản thuê không khớp với hợp đồng.');
-      if (!data.contracts.some(c => c.active && c.roomId === input.roomId && c.tenantId === input.tenantId)) throw new Error('Chỉ người đang thuê phòng mới gửi yêu cầu sửa chữa.');
+    async (input: RepairInput) => {
+      const tenantId = currentUser?.tenantId;
+      if (currentUser?.role !== 'tenant' || !tenantId || (input.tenantId && input.tenantId !== tenantId)) throw new Error('Tài khoản thuê không khớp với hợp đồng.');
+      if (!data.contracts.some(c => c.active && c.roomId === input.roomId && c.tenantId === tenantId)) throw new Error('Chỉ người đang thuê phòng mới gửi yêu cầu sửa chữa.');
       if (!input.description.trim()) throw new Error('Nhập mô tả sự cố trước khi gửi.');
       const id = createId('rep');
       const now = new Date().toISOString();
       const newRequest: RepairRequest = {
         ...input,
+        tenantId,
         id,
         status: 'pending',
         createdAt: now,
@@ -754,32 +785,57 @@ export function RentalProvider({ children }: { children: ReactNode }) {
       return {...v,status};
     })}));
   }, [currentUser, data.viewings, mutate]);
-  const saveProperty = useCallback(async (name: string, address: string, id?: string) => {
+  const saveProperty = useCallback(async (input: Pick<AppData['properties'][number], 'name' | 'address' | 'description' | 'amenities'>, id?: string, replayKey?: string) => {
     if (currentUser?.role !== 'host') throw new Error('Chỉ chủ trọ được quản lý khu trọ.');
-    if (!name.trim() || !address.trim()) throw new Error('Nhập tên và địa chỉ khu trọ.');
-    if (backendUrl) {
-      await request('/properties'+(id?'/'+id:''),id?'PATCH':'POST',{name:name.trim(),address:address.trim()});
-      const loaded = await loadRemote(currentUser); setData(loaded.data);
-    } else {
-      mutate(prev=>({...prev,properties:id?prev.properties.map(p=>p.id===id?{...p,name:name.trim(),address:address.trim()}:p):[...prev.properties,{id:createId('prop'),name:name.trim(),address:address.trim()}]}));
-    }
+    if (!input.name.trim() || !input.address.trim()) throw new Error('Nhập tên và địa chỉ khu trọ.');
+    const payload = { ...input, name: input.name.trim(), address: input.address.trim() };
+    const saved = backendUrl
+      ? replayKey && !id
+        ? await requestWithReplayKey<AppData['properties'][number]>('/properties/replay', payload, replayKey)
+        : await request<AppData['properties'][number]>('/properties' + (id ? '/' + id : ''), id ? 'PATCH' : 'POST', payload)
+      : { ...payload, id: id ?? createId('prop') };
+    mutate(prev => ({ ...prev, properties: id || prev.properties.some(property => property.id === saved.id)
+      ? prev.properties.map(property => property.id === saved.id ? { ...property, ...saved } : property)
+      : [...prev.properties, saved] }));
   }, [currentUser, mutate]);
+  const currentUserId = currentUser?.id;
   const refresh = useCallback(async () => {
     if (!backendUrl) return;
-    if (!currentUser) {
-      setData(await loadPublic());
-      return;
+    const loadId = ++dataLoadId.current;
+    const isCurrent = () => activeUserId.current === currentUserId && dataLoadId.current === loadId;
+    setDataLoading(true);
+    try {
+      if (!currentUserId) {
+        const publicData = await loadPublic();
+        if (isCurrent()) setData(publicData);
+        return;
+      }
+      let account: User;
+      try { account = await request<User>('/auth/me'); }
+      catch (error) {
+        if (isCurrent() && error instanceof BackendError && error.status === 401) {
+          await clearSession();
+          if (isCurrent()) clearAccount();
+        }
+        throw error;
+      }
+      const loaded = await loadRemote(account);
+      if (!isCurrent()) return;
+      setData(loaded.data);
+      setAccount(loaded.user);
+      setDataError('');
+    } catch (error) {
+      if (isCurrent()) setDataError(errorMessage(error));
+      throw error;
+    } finally {
+      if (dataLoadId.current === loadId) setDataLoading(false);
     }
-    const account = await request<User>('/auth/me');
-    const loaded = await loadRemote(account);
-    setData(loaded.data); setCurrentUser(loaded.user);
-    setUserRoleState(account.role); setCurrentTenantId(account.tenantId);
-  }, [currentUser]);
+  }, [clearAccount, currentUserId, setAccount]);
   const value = useMemo<RentalContextValue>(
     () => ({
       ...data,
       uploadRoomImage, adminUsers, refreshUsers, blockUser, moderateRoom, bookViewing, updateViewing,
-      saveProperty, refresh, ready,
+      saveProperty, refresh, ready, sessionError, retrySession, dataError, dataLoading,
       currentUser,
       userRole,
       currentTenantId,
@@ -814,7 +870,7 @@ export function RentalProvider({ children }: { children: ReactNode }) {
     }),
     [
       data, uploadRoomImage, adminUsers, refreshUsers, blockUser, moderateRoom, bookViewing, updateViewing, saveProperty, refresh,
-      ready,
+      ready, sessionError, retrySession, dataError, dataLoading,
       currentUser,
       userRole,
       currentTenantId,
@@ -851,9 +907,9 @@ export function RentalProvider({ children }: { children: ReactNode }) {
   if (backendUrl) {
     const runChecked = async (path:string, method:string, body?:unknown) => {
       await request(path,method,body);
-      try { await refresh(); } catch { Alert.alert('Đã lưu trên máy chủ', 'Chưa tải lại được danh sách. Hãy bấm Đồng bộ dữ liệu; không gửi lại thao tác.'); }
+      try { await refresh(); } catch { actionAlert('Đã lưu trên máy chủ', 'Chưa tải lại được danh sách. Hãy bấm Đồng bộ dữ liệu; không gửi lại thao tác.'); }
     };
-    const unsupported = () => { Alert.alert('Chưa được hỗ trợ trên máy chủ', 'Chức năng này chưa có API tương ứng. Không có dữ liệu nào được thay đổi.'); };
+    const unsupported = () => { actionAlert('Chưa được hỗ trợ trên máy chủ', 'Chức năng này chưa có API tương ứng. Không có dữ liệu nào được thay đổi.'); };
     const roomBody = (input: Partial<Room>) => {
       const {id, propertyId, status, currentOccupantsCount, ...body} = input;
       return Object.fromEntries(Object.entries(body).map(([k,v]) => [k, ['area','price','deposit','electricityRate','waterRate'].includes(k) ? String(v) : v]));
@@ -873,10 +929,22 @@ export function RentalProvider({ children }: { children: ReactNode }) {
         await request('/tenants/' + id + '/note', 'PATCH', { note: patch.note });
         mutate(prev => ({ ...prev, tenants: prev.tenants.map(person => person.id === id ? { ...person, note: patch.note! } : person) }));
       },
-      toggleFavorite:id=>runChecked('/favorites/'+id,currentUser?.favorites?.includes(id)?'DELETE':'PUT'),
-      addRoom: input => {
+      toggleFavorite: async id => {
+        if (!currentUser) return;
+        const key = currentUser.id + ':' + id;
+        if (favoriteWrites.current.has(key)) return;
+        favoriteWrites.current.add(key);
+        try {
+          await runChecked('/favorites/' + id, currentUser.favorites?.includes(id) ? 'DELETE' : 'PUT');
+        } finally {
+          favoriteWrites.current.delete(key);
+        }
+      },
+      addRoom: async input => {
         if (!input.propertyId) throw new Error('Chọn khu trọ cho phòng mới.');
-        return runChecked('/rooms', 'POST', { ...roomBody(input), propertyId: input.propertyId });
+        const room = roomNumbers(await request<Room>('/rooms', 'POST', { ...roomBody(input), propertyId: input.propertyId }));
+        mutate(prev => ({ ...prev, rooms: [...prev.rooms.filter(item => item.id !== room.id), room] }));
+        return room.id;
       },
       updateRoom:async(id,patch)=>{
         if ('currentOccupantsCount' in patch) {
@@ -892,12 +960,21 @@ export function RentalProvider({ children }: { children: ReactNode }) {
       setRoomStatus:(id,status,listed)=>runChecked('/rooms/'+id+'/status','PATCH',{status,listed}),
       createContract:input=>runChecked('/contracts','POST',{...input,monthlyRent:String(input.monthlyRent),deposit:String(input.deposit)}),
       rentOut:async()=>{throw new Error('Máy chủ yêu cầu lập hợp đồng từ tài khoản thuê đã xác minh; không thể tự tạo hợp đồng với khách thuê thủ công.');},
-      vacateRoom:id=>{const c=data.contracts.find(c=>c.roomId===id&&c.active);if(c)return runChecked('/contracts/'+c.id+'/end','POST',{endDate:new Date().toISOString().slice(0,10)});return Promise.reject(new Error('Không tìm thấy hợp đồng đang hiệu lực.'));},
-      addInvoice:input=>{const c=data.contracts.find(c=>c.roomId===input.roomId&&c.tenantId===input.tenantId&&c.active);if(!c)throw new Error('Không tìm thấy hợp đồng đang hiệu lực.');return runChecked('/invoices','POST',{contractId:c.id,period:input.period,dueDate:input.dueDate,electricityOld:String(input.electricityOld),electricityNew:String(input.electricityNew),waterOld:String(input.waterOld),waterNew:String(input.waterNew),other:String(input.other),otherNote:input.otherNote});},
+      vacateRoom:async()=>{throw new Error('Mở chi tiết hợp đồng để xác nhận kết thúc và nhập lý do.');},
+      addInvoice: async (input, retrySafe, requestedContractId, roomRentalId) => {
+        const contractId = roomRentalId ? undefined : requestedContractId ?? data.contracts.find(row => row.roomId === input.roomId && row.tenantId === input.tenantId && row.active)?.id;
+        if (!roomRentalId && !contractId) throw new Error('Không tìm thấy hồ sơ có thể lập hóa đơn.');
+        const invoice = invoiceNumbers(await request<Invoice>(retrySafe ? '/invoices/retry-safe' : '/invoices', 'POST', {
+          ...(roomRentalId ? { roomRentalId } : { contractId }), period: input.period, dueDate: input.dueDate,
+          electricityOld: String(input.electricityOld), electricityNew: String(input.electricityNew),
+          waterOld: String(input.waterOld), waterNew: String(input.waterNew), other: String(input.other), otherNote: input.otherNote,
+        }));
+        mutate(prev => ({ ...prev, invoices: [invoice, ...prev.invoices.filter(row => row.id !== invoice.id)] }));
+      },
       setInvoiceStatus: async (id,status,payment) => {
         if (status === 'paid') {
           await request('/invoices/'+id+'/pay','POST',{method:payment?.method ?? 'cash',idempotencyKey:payment?.idempotencyKey ?? createId('payment'),note:payment?.note ?? ''});
-          try { await refresh(); } catch { Alert.alert('Đã lưu trên máy chủ','Chưa tải lại được danh sách. Hãy bấm Đồng bộ dữ liệu; không gửi lại thao tác.'); }
+          try { await refresh(); } catch { actionAlert('Đã lưu trên máy chủ','Chưa tải lại được danh sách. Hãy bấm Đồng bộ dữ liệu; không gửi lại thao tác.'); }
           return;
         }
         await runChecked('/invoices/'+id+'/status','PATCH',{status});
@@ -905,7 +982,12 @@ export function RentalProvider({ children }: { children: ReactNode }) {
       addInquiry:input=>runChecked('/inquiries','POST',{roomId:input.roomId,message:input.message}),
       markInquiryContacted:id=>runChecked('/inquiries/'+id+'/status','PATCH',{status:'contacted'}),
       resolveInquiry:(id,status)=>runChecked('/inquiries/'+id+'/status','PATCH',{status}),
-      addRepairRequest:input=>runChecked('/repairs','POST',{roomId:input.roomId,description:input.description,images:input.images??[]}),
+      addRepairRequest: async input => {
+        const repair = await request<RepairRequest>('/repairs', 'POST', {
+          roomId: input.roomId, description: input.description, ...(input.images?.length ? { images: input.images } : {}),
+        });
+        mutate(prev => ({ ...prev, repairRequests: [repair, ...prev.repairRequests.filter(row => row.id !== repair.id)] }));
+      },
       updateRepairStatus:(id,status)=>runChecked('/repairs/'+id+'/status','PATCH',{status}),
     };
     return <RentalContext.Provider value={remote}>{children}</RentalContext.Provider>;

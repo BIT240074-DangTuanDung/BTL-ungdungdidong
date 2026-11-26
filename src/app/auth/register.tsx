@@ -1,5 +1,5 @@
 import {
-  backendUrl,
+  BackendError, backendUrl,
   list } from '@/lib/backend';
 import { router,
   useLocalSearchParams } from 'expo-router';
@@ -20,13 +20,31 @@ import { Text,
 } from '@/components/Themed';
 import { FieldLabel, PrimaryButton } from '@/components/ui';
 import { useRental } from '@/context/RentalContext';
+import { useSaveAction } from '@/hooks/useSaveAction';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import type { User, UserRole } from '@/lib/types';
+
+function passwordSize(value: string) {
+  return [...value].reduce((size, character) => {
+    const point = character.codePointAt(0)!;
+    return size + (point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4);
+  }, 0);
+}
+
+const fieldErrors: Record<string, string> = {
+  username: 'Tên đăng nhập chưa hợp lệ.', email: 'Địa chỉ email chưa hợp lệ.',
+  password: 'Mật khẩu chưa đáp ứng yêu cầu độ dài.', phone: 'Số điện thoại chưa hợp lệ.',
+  fullName: 'Họ tên chưa hợp lệ.', propertyAddress: 'Địa chỉ khu trọ chưa hợp lệ.',
+  propertyRoomCount: 'Số phòng đăng ký chưa hợp lệ.', 'invitation.code': 'Mã mời chưa đúng định dạng.',
+  'invitation.propertyId': 'Hãy chọn khu trọ được ghi trên mã mời.',
+};
 
 export default function RegisterScreen() {
   const { role, returnTo } = useLocalSearchParams<{ role?: string; returnTo?: string }>();
   const invited = returnTo === '/auth/invitation';
   const goToLogin = () => router.replace(invited ? { pathname: '/auth/login', params: { returnTo } } : '/auth/login');
   const store = useRental();
+  const { saving, save } = useSaveAction();
   const muted = useThemeColor({}, 'muted');
   const card = useThemeColor({}, 'card');
   const border = useThemeColor({}, 'border');
@@ -34,14 +52,17 @@ export default function RegisterScreen() {
   const tint = useThemeColor({}, 'tint');
   const [properties, setProperties] = useState<{ id: string; name: string; owner?: { landlordProfile?: { displayName?: string | null } | null } }[]>([]);
   const [propertyError, setPropertyError] = useState('');
+  const [useInvitation, setUseInvitation] = useState(invited);
+  const [loadingProperties, setLoadingProperties] = useState(!!backendUrl && invited);
   useEffect(() => {
-    if (!backendUrl) return;
+    if (!backendUrl || !useInvitation) return;
     let active = true;
     list<{ id: string; name: string; owner?: { landlordProfile?: { displayName?: string | null } | null } }>('/auth/registration-properties')
       .then(rows => { if (active) setProperties(rows); })
-      .catch(error => { if (active) setPropertyError(error instanceof Error ? error.message : 'Không tải được danh sách nhà trọ.'); });
+      .catch(error => { if (active) setPropertyError(error instanceof Error ? error.message : 'Không tải được danh sách nhà trọ.'); })
+      .finally(() => { if (active) setLoadingProperties(false); });
     return () => { active = false; };
-  }, []);
+  }, [useInvitation]);
 
   const [form, setForm] = useState({
     username: '',
@@ -56,18 +77,28 @@ export default function RegisterScreen() {
     propertyRoomCount: '',
   });
   const [showPassword, setShowPassword] = useState(false);
+  const [registered, setRegistered] = useState('');
+  const [formError, setFormError] = useState('');
+  const { markSaved } = useUnsavedChanges(Object.entries(form).some(([key, value]) => key !== 'role' && value !== ''), saving);
+
+  function showError(title: string, message: string) {
+    if (Platform.OS === 'web') setFormError(`${title}. ${message}`);
+    else Alert.alert(title, message);
+  }
 
   const handleRegister = async () => {
+    setFormError('');
     if (!form.username.trim() || !form.email.trim() || !form.password || !form.fullName.trim() || !form.phone.trim()) {
-      Alert.alert('Lỗi', 'Vui lòng điền đầy đủ thông tin');
+      showError('Thiếu thông tin', 'Vui lòng điền đầy đủ thông tin.');
       return;
     }
-    if (form.role === 'tenant' && backendUrl && (!form.confirmCode.trim() || !form.propertyId)) {
-      Alert.alert('Thiếu thông tin nhà trọ', 'Vui lòng nhập mã mời và chọn nhà trọ muốn đăng ký.');
+    if (form.role === 'tenant' && backendUrl && useInvitation && (!form.confirmCode.trim() || !form.propertyId)) {
+      showError('Thiếu thông tin nhà trọ', 'Vui lòng nhập mã mời và chọn nhà trọ muốn đăng ký.');
       return;
     }
-    if (form.role === 'host' && backendUrl && (form.propertyAddress.trim().length < 5 || !/^[1-9]\d{0,3}$/.test(form.propertyRoomCount.trim()))) {
-      Alert.alert('Thông tin khu trọ chưa hợp lệ', 'Nhập địa chỉ đầy đủ và số phòng từ 1 đến 9999.');
+    if (form.role === 'host' && backendUrl && (form.propertyAddress.trim().length < 5 || form.propertyAddress.trim().length > 500
+      || !/^(?:[1-9]\d{0,3}|10000)$/.test(form.propertyRoomCount.trim()))) {
+      showError('Thông tin khu trọ chưa hợp lệ', 'Nhập địa chỉ từ 5–500 ký tự và số phòng từ 1 đến 10.000.');
       return;
     }
 
@@ -75,18 +106,32 @@ export default function RegisterScreen() {
       const message = form.username.includes('@')
         ? 'Ô Tên đăng nhập không nhận email. Hãy nhập tên riêng như dangtuandung; email xác minh nhập ở ô bên dưới.'
         : 'Tên đăng nhập cần từ 3–64 ký tự, chỉ gồm chữ không dấu, số, dấu chấm, gạch dưới hoặc gạch nối.';
-      Alert.alert('Tên đăng nhập chưa hợp lệ', message);
+      showError('Tên đăng nhập chưa hợp lệ', message);
       return;
     }
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
-      Alert.alert('Email chưa hợp lệ', 'Hãy nhập email đúng định dạng để nhận liên kết xác minh.');
+    if (form.email.trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+      showError('Email chưa hợp lệ', 'Hãy nhập email đúng định dạng để nhận liên kết xác minh.');
       return;
     }
 
     if (form.password.length < (backendUrl ? 12 : 8)) {
-      Alert.alert('Mật khẩu chưa đủ dài', backendUrl ? 'Mật khẩu cần có ít nhất 12 ký tự.' : 'Mật khẩu cần có ít nhất 8 ký tự.');
+      showError('Mật khẩu chưa đủ dài', backendUrl ? 'Mật khẩu cần có ít nhất 12 ký tự.' : 'Mật khẩu cần có ít nhất 8 ký tự.');
       return;
+    }
+    if (backendUrl && passwordSize(form.password) > 72) {
+      showError('Mật khẩu quá dài', 'Hãy dùng mật khẩu ngắn hơn. Chữ có dấu và biểu tượng có thể chiếm nhiều ký tự lưu trữ hơn.');
+      return;
+    }
+    if (backendUrl && form.fullName.trim().length > 200) {
+      showError('Họ tên quá dài', 'Họ tên được nhập tối đa 200 ký tự.'); return;
+    }
+    const phone = form.phone.trim();
+    if (backendUrl && (phone.length > 30 || !/^\+?\d[\d .()-]+$/.test(phone) || phone.replace(/\D/g, '').length < 5)) {
+      showError('Số điện thoại chưa hợp lệ', 'Nhập số điện thoại có ít nhất 5 chữ số.'); return;
+    }
+    if (backendUrl && form.role === 'tenant' && useInvitation && !/^[\da-f]{32}$/i.test(form.confirmCode.trim())) {
+      showError('Mã mời chưa hợp lệ', 'Nhập đúng 32 ký tự ghi trên mã mời.'); return;
     }
     let newUser: User | null;
     try {
@@ -95,32 +140,41 @@ export default function RegisterScreen() {
         email: form.email.trim().toLowerCase(),
         password: form.password,
         fullName: form.fullName.trim(),
-        phone: form.phone.trim(),
+        phone,
         role: form.role,
         ...(form.role === 'host' && backendUrl ? { propertyAddress: form.propertyAddress.trim(), propertyRoomCount: Number(form.propertyRoomCount) } : {}),
-        ...(form.role === 'tenant' && backendUrl ? { invitation: { propertyId: form.propertyId, code: form.confirmCode.trim() } } : {}),
+        ...(form.role === 'tenant' && backendUrl && useInvitation ? { invitation: { propertyId: form.propertyId, code: form.confirmCode.trim() } } : {}),
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'Kiểm tra thông tin và thử lại.';
-      if (/Unrecognized keys?.*(propertyAddress|propertyRoomCount)|Unrecognized keys?[\s\S]*(propertyAddress|propertyRoomCount)/i.test(detail)) {
-        Alert.alert('Backend đang chạy phiên bản cũ', 'Máy chủ chưa nhận thông tin địa chỉ và số phòng. Hãy dừng Expo rồi chạy lại npm start; ứng dụng sẽ thay backend cũ và lấy địa chỉ mạng mới. Sau đó quét lại mã QR.');
+      const diagnostics = error instanceof BackendError ? error.diagnostics ?? detail : detail;
+      if (/Unrecognized keys?[\s\S]*(propertyAddress|propertyRoomCount)/i.test(diagnostics)) {
+        showError('Chưa thể đăng ký chủ trọ', 'Máy chủ chưa hỗ trợ thông tin địa chỉ và số phòng. Vui lòng liên hệ quản trị viên rồi thử lại.');
       } else {
-        Alert.alert('Đăng ký thất bại', detail);
+        const fields = error instanceof BackendError && error.status === 400 ? [...new Set(diagnostics.split('\n')
+          .map(line => fieldErrors[line.split(':')[0]]).filter(Boolean))] : [];
+        showError('Đăng ký thất bại', fields.length ? fields.join(' ') : detail);
       }
       return;
     }
     if (!newUser) {
-      Alert.alert('Đăng ký thất bại', 'Không thể tạo tài khoản. Kiểm tra thông tin và thử lại.');
+      showError('Đăng ký thất bại', 'Không thể tạo tài khoản. Kiểm tra thông tin và thử lại.');
       return;
     }
 
-    const emailStatus = newUser.emailVerificationSent === false ? ' Email chưa được gửi vì máy chủ chưa hoàn tất cấu hình Resend; bạn có thể gửi lại từ trang tài khoản.' : ' Hãy kiểm tra email để xác minh địa chỉ.';
-    const roleStatus = form.role === 'host' && backendUrl ? ' Bạn có thể đăng nhập và bắt đầu quản lý nhà trọ ngay.' : '';
-    if (invited && Platform.OS === 'web') { goToLogin(); return; }
+    const emailStatus = newUser.emailVerificationSent === false ? ' Chưa gửi được email xác minh. Bạn có thể yêu cầu gửi lại từ trang tài khoản.' : ' Hãy kiểm tra email để xác minh địa chỉ.';
+    const roleStatus = form.role === 'host' && backendUrl ? ' Hồ sơ chủ trọ đang chờ Admin phê duyệt. Bạn có thể đăng nhập để xem khu trọ ban đầu; sau khi được duyệt, bạn có thể tạo và chỉnh sửa khu trọ, đăng tin cho thuê.' : '';
+    markSaved();
+    if (Platform.OS === 'web') { setRegistered(`Tài khoản đã được tạo.${roleStatus}${emailStatus}`); return; }
     Alert.alert('Đăng ký thành công', `Tài khoản "${newUser.username}" đã được tạo.${roleStatus}${emailStatus}`, [
       { text: 'Đăng nhập', onPress: goToLogin },
     ]);
   };
+
+  if (registered) return <View style={styles.container}>
+    <Text style={styles.title}>Đăng ký thành công</Text><Text>{registered}</Text>
+    <PrimaryButton title="Đăng nhập" onPress={goToLogin} />
+  </View>;
 
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
@@ -196,7 +250,7 @@ export default function RegisterScreen() {
           <FieldLabel>Địa chỉ khu trọ</FieldLabel>
           <TextInput value={form.propertyAddress} onChangeText={v => setForm(f => ({ ...f, propertyAddress: v }))} autoCapitalize="words" placeholder="Số nhà, đường, phường/xã, tỉnh/thành" placeholderTextColor={muted} style={[styles.input, { backgroundColor: card, borderColor: border, color: text }]} />
           <FieldLabel>Số phòng đăng ký</FieldLabel>
-          <TextInput value={form.propertyRoomCount} onChangeText={v => setForm(f => ({ ...f, propertyRoomCount: v.replace(/\D/g, '').slice(0, 4) }))} keyboardType="number-pad" placeholder="Ví dụ: 20" placeholderTextColor={muted} style={[styles.input, { backgroundColor: card, borderColor: border, color: text }]} />
+          <TextInput value={form.propertyRoomCount} onChangeText={v => setForm(f => ({ ...f, propertyRoomCount: v.replace(/\D/g, '').slice(0, 5) }))} keyboardType="number-pad" placeholder="Ví dụ: 20" placeholderTextColor={muted} style={[styles.input, { backgroundColor: card, borderColor: border, color: text }]} />
         </>}
 
         <FieldLabel>Số điện thoại</FieldLabel>
@@ -209,18 +263,20 @@ export default function RegisterScreen() {
           style={[styles.input, { backgroundColor: card, borderColor: border, color: text }]}
         />
 
-        <PrimaryButton title="Đăng ký tài khoản" onPress={handleRegister} />
-
-        <View style={styles.footer}>
-          <Text style={{ color: muted }}>Đã có tài khoản? </Text>
-          <PrimaryButton title="Đăng nhập" tone="ghost" onPress={invited ? goToLogin : () => router.back()} />
-        </View>
-        {form.role === 'tenant' && backendUrl && <>
+        {form.role === 'tenant' && backendUrl && <PrimaryButton
+          title={useInvitation ? 'Đăng ký không dùng mã mời' : 'Tôi đã có mã mời'}
+          tone="ghost" onPress={() => {
+            const enabled = !useInvitation;
+            setPropertyError('');
+            setLoadingProperties(enabled);
+            setUseInvitation(enabled);
+          }} />}
+        {form.role === 'tenant' && backendUrl && useInvitation && <>
           <FieldLabel>Mã mời từ chủ trọ</FieldLabel>
           <TextInput value={form.confirmCode} onChangeText={v => setForm(f => ({ ...f, confirmCode: v }))} autoCapitalize="none" autoCorrect={false} placeholder="Nhập mã mời 32 ký tự" placeholderTextColor={muted} style={[styles.input, { backgroundColor: card, borderColor: border, color: text }]} />
           <FieldLabel>Chọn nhà trọ muốn thuê</FieldLabel>
           {propertyError ? <Text accessibilityRole="alert" style={{ color: '#B42318', marginBottom: 12 }}>{propertyError}</Text> : null}
-          {properties.length === 0 && !propertyError ? <Text style={{ color: muted, marginBottom: 12 }}>Đang tải danh sách nhà trọ…</Text> : null}
+          {properties.length === 0 && !propertyError ? <Text style={{ color: muted, marginBottom: 12 }}>{loadingProperties ? 'Đang tải danh sách nhà trọ…' : 'Chưa có khu trọ để chọn. Bạn vẫn có thể đăng ký không dùng mã mời.'}</Text> : null}
           <View style={{ gap: 8, marginBottom: 16 }}>
             {properties.map(property => {
               const selected = form.propertyId === property.id;
@@ -231,6 +287,12 @@ export default function RegisterScreen() {
             })}
           </View>
         </>}
+        {formError ? <Text accessibilityRole="alert" style={{ color: '#B42318' }}>{formError}</Text> : null}
+        <PrimaryButton title={saving ? 'Đang đăng ký…' : 'Đăng ký tài khoản'} disabled={saving} onPress={() => save(handleRegister)} />
+        <View style={styles.footer}>
+          <Text style={{ color: muted }}>Đã có tài khoản? </Text>
+          <PrimaryButton title="Đăng nhập" tone="ghost" onPress={goToLogin} />
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );

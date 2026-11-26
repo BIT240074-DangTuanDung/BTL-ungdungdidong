@@ -22,9 +22,7 @@ export function publishedListingScope(
 }
 
 export function publicRoomScope(): Prisma.RoomWhereInput {
-  return marketplaceEnabled()
-    ? { status: 'vacant', listings: { some: publishedListingScope() } }
-    : { listed: true, status: 'vacant' };
+  return { status: 'vacant', listings: { some: publishedListingScope() } };
 }
 
 export async function listingSource(
@@ -69,7 +67,6 @@ export async function requireApprovedLandlord(db: Db, actor: Actor) {
 }
 
 export async function invalidateRoomListings(db: Db, roomId: string) {
-  if (!marketplaceEnabled()) return;
   await db.roomListing.updateMany({
     where: { roomId, status: { in: ['PUBLISHED', 'PENDING_REVIEW'] } },
     data: {
@@ -101,6 +98,7 @@ export const publicListingSelect = {
       maxOccupants: true,
       property: {
         select: {
+          name: true,
           owner: {
             select: {
               id: true,
@@ -121,7 +119,7 @@ export async function publicRoomDtos<T extends { id: string }>(
   db: Db,
   rooms: T[],
 ) {
-  if (!marketplaceEnabled() || rooms.length === 0) return rooms;
+  if (rooms.length === 0) return rooms;
   const listings = await db.roomListing.findMany({
     where: {
       AND: [

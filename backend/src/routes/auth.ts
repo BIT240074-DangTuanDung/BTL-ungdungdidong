@@ -5,16 +5,15 @@ import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { randomBytes, createHash } from "node:crypto";
 import type { SessionStore } from "../services/sessions";
-import { authenticate } from "../middlewares/auth";
+import { authenticate, bearerToken } from "../middlewares/auth";
 import { ApiError, check } from "../utils/errors";
-import { password, username, text, phone, profileBody } from "../validators";
+import { password, username, text, phone, profileBody, pageQuery, paging } from "../validators";
 import { publicUser } from "../services/access";
 import { emailDeliveryReady, sendActionEmail } from "../services/email";
 import { marketplaceEnabled } from '../services/marketplace';
 import { JwtSessions } from '../services/jwt-sessions';
 import { hashSecret } from '../services/sessions';
 import { claimInvitation } from '../services/claim-invitation';
-import { pageQuery, paging } from '../validators';
 // One valid hash for constant-work comparisons when a username does not exist.
 const dummyHash = bcrypt.hash("dummy-password-never-used", 12);
 const emailAddress = z.string().trim().email().max(254).transform(value => value.toLowerCase());
@@ -31,6 +30,10 @@ export function authRoutes(db: PrismaClient, sessions: SessionStore) {
     message: {
       error: { code: "RATE_LIMITED", message: "Too many attempts; try later." },
     },
+  });
+  const refreshLimit = rateLimit({
+    windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false,
+    message: { error: { code: 'RATE_LIMITED', message: 'Máy chủ đang giới hạn gia hạn phiên. Vui lòng thử lại sau.' } },
   });
   r.get('/registration-properties', async (req, res) => {
     const data = await db.property.findMany({
@@ -63,7 +66,7 @@ export function authRoutes(db: PrismaClient, sessions: SessionStore) {
           email: input.email,
           role: input.role,
           ...(input.role === "host"
-            ? { landlordProfile: { create: { displayName: input.fullName, status: "APPROVED" as const } } }
+            ? { landlordProfile: { create: { displayName: input.fullName, status: "PENDING" as const } } }
             : { tenant: { create: { fullName: input.fullName, phone: input.phone } } }),
         },
         select: publicUser,
@@ -91,18 +94,20 @@ export function authRoutes(db: PrismaClient, sessions: SessionStore) {
       }
       throw error;
     }
-    const rawToken = randomBytes(32).toString("base64url");
-    const digest = tokenHash(rawToken);
-    await db.passwordReset.create({ data: { userId: user.id, purpose: "email_verification", tokenHash: digest, expiresAt: new Date(Date.now() + 30 * 60 * 1000) } });
-    try {
-      await sendActionEmail({ to: input.email, subject: "Xác minh email ThuêTrọ", action: "xác minh email", url: actionUrl("auth/verify-email", rawToken) });
-    } catch (error) {
-      await db.passwordReset.updateMany({ where: { userId: user.id, purpose: "email_verification", tokenHash: digest, usedAt: null }, data: { usedAt: new Date() } });
-      res.status(201).json({ data: { ...user, emailVerificationSent: false, emailDeliveryMessage: error instanceof Error ? error.message : "Email chưa gửi được." } });
+    if (!emailDeliveryReady()) {
+      res.status(201).json({ data: { ...user, emailVerificationSent: false, emailDeliveryMessage: "Máy chủ chưa cấu hình gửi email xác minh." } });
       return;
     }
-    await db.passwordReset.updateMany({ where: { userId: user.id, purpose: "email_verification", tokenHash: { not: digest }, usedAt: null }, data: { usedAt: new Date() } });
-    res.status(201).json({ data: { ...user, emailVerificationSent: true } });
+    let emailVerificationSent = false;
+    try {
+      await sendVerification(user.id, input.email);
+      emailVerificationSent = true;
+    } catch {
+      // The account is already committed. Report successful registration with a resend path.
+      console.error('Registration email verification could not be sent.');
+    }
+    res.status(201).json({ data: { ...user, emailVerificationSent,
+      ...(emailVerificationSent ? {} : { emailDeliveryMessage: 'Chưa gửi được email xác minh. Bạn có thể yêu cầu gửi lại.' }) } });
   });
 
   r.post("/password-reset/request", limiter, async (req, res) => {
@@ -165,25 +170,39 @@ export function authRoutes(db: PrismaClient, sessions: SessionStore) {
       user?.passwordHash ?? (await dummyHash),
     );
     check(user && !user.disabled && valid, 401, "UNAUTHORIZED", "Invalid username or password.");
-    check(req.path !== '/admin-login' || user.role === 'admin', 403, 'FORBIDDEN', 'Chỉ tài khoản Admin được đăng nhập trang quản trị.');
-    check(!marketplaceEnabled() || req.path === '/admin-login' || user.role !== 'admin', 403, 'ADMIN_WEBSITE_REQUIRED', 'Vui lòng đăng nhập bằng website quản trị.');
+    const adminLogin = /^\/admin-login\/?$/i.test(req.path);
+    check(!adminLogin || user.role === 'admin', 403, 'FORBIDDEN', 'Chỉ tài khoản Admin được đăng nhập trang quản trị.');
+    check(!marketplaceEnabled() || adminLogin || user.role !== 'admin', 403, 'ADMIN_WEBSITE_REQUIRED', 'Vui lòng đăng nhập bằng website quản trị.');
     const standardTtlMs = Number(process.env.SESSION_TTL_SECONDS ?? 3600) * 1000;
     const rememberTtlMs = 30 * 24 * 60 * 60 * 1000;
-    const session = await sessions.issue(user.id, user.passwordHash, input.rememberMe ? rememberTtlMs : standardTtlMs);
-    if (process.env.JWT_SECRET) {
+    const ttl = input.rememberMe ? rememberTtlMs : standardTtlMs;
+    const secret = process.env.JWT_SECRET;
+    if (!secret) {
+      res.json({ data: await sessions.issue(user.id, user.passwordHash, ttl) });
+      return;
+    }
+    const data = await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${user.id}::uuid FOR SHARE`;
+      const current = await tx.user.findUnique({ where: { id: user.id }, select: { disabled: true, passwordHash: true, role: true } });
+      check(current && !current.disabled && current.passwordHash === user.passwordHash && current.role === user.role,
+        401, 'UNAUTHORIZED', 'Tên đăng nhập hoặc mật khẩu không đúng.');
+      const session = await new JwtSessions(tx as PrismaClient, secret).issue(user.id, user.passwordHash, ttl);
       const refreshToken = randomBytes(32).toString('base64url');
-      await db.authSession.create({ data: { userId: user.id, tokenHash: hashSecret(refreshToken), credentialVersion: hashSecret(user.passwordHash), deviceLabel: 'refresh', expiresAt: new Date(Date.now() + (input.rememberMe ? rememberTtlMs : standardTtlMs)) } });
-      res.json({ data: { ...session, refreshToken } });
-    } else res.json({ data: session });
+      await tx.authSession.create({ data: { userId: user.id, tokenHash: hashSecret(refreshToken), credentialVersion: hashSecret(user.passwordHash),
+        deviceLabel: 'refresh', expiresAt: new Date(Date.now() + ttl) } });
+      return { ...session, refreshToken };
+    });
+    res.json({ data });
   });
-  r.post('/refresh', limiter, async (req, res) => {
+  r.post('/refresh', refreshLimit, async (req, res) => {
     check(process.env.JWT_SECRET, 400, 'JWT_DISABLED', 'JWT chưa được cấu hình.');
     const { refreshToken } = z.object({ refreshToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(req.body);
     const data = await db.$transaction(async tx => {
       const entry = await tx.authSession.findUnique({ where: { tokenHash: hashSecret(refreshToken) } });
       check(entry && entry.deviceLabel === 'refresh' && !entry.revokedAt && entry.expiresAt > new Date(), 401, 'UNAUTHORIZED', 'Phiên đã hết hạn.');
-      const user = await tx.user.findUniqueOrThrow({ where: { id: entry.userId } });
-      check(!user.disabled && entry.credentialVersion === hashSecret(user.passwordHash), 401, 'UNAUTHORIZED', 'Phiên không hợp lệ.');
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${entry.userId}::uuid FOR SHARE`;
+      const user = await tx.user.findUnique({ where: { id: entry.userId }, select: { id: true, disabled: true, passwordHash: true } });
+      check(user && !user.disabled && entry.credentialVersion === hashSecret(user.passwordHash), 401, 'UNAUTHORIZED', 'Phiên không hợp lệ.');
       const consumed = await tx.authSession.updateMany({ where: { id: entry.id, revokedAt: null }, data: { revokedAt: new Date() } });
       check(consumed.count === 1, 401, 'UNAUTHORIZED', 'Phiên đã được sử dụng.');
       const nextRefresh = randomBytes(32).toString('base64url');
@@ -193,28 +212,49 @@ export function authRoutes(db: PrismaClient, sessions: SessionStore) {
     });
     res.json({ data });
   });
+  r.post('/logout', async (req, res) => {
+    const { refreshToken } = z.strictObject({ refreshToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional() }).parse(req.body ?? {});
+    const token = bearerToken(req);
+    const access = token ? await sessions.read(token) : undefined;
+    if (refreshToken && process.env.JWT_SECRET) {
+      const tokenHash = hashSecret(refreshToken);
+      const entry = await db.authSession.findUnique({
+        where: { tokenHash }, select: { userId: true, deviceLabel: true, expiresAt: true, revokedAt: true },
+      });
+      const usable = entry?.deviceLabel === 'refresh' && !entry.revokedAt && entry.expiresAt > new Date();
+      if (usable && (!access || access.userId === entry.userId)) {
+        const tokens = token ? [tokenHash, hashSecret(token)] : [tokenHash];
+        await db.authSession.updateMany({
+          where: { userId: entry.userId, tokenHash: { in: tokens }, revokedAt: null }, data: { revokedAt: new Date() },
+        });
+        res.status(204).end();
+        return;
+      }
+    }
+    check(token && access, 401, 'UNAUTHORIZED', 'Phiên đã hết hạn.');
+    await sessions.revoke(token);
+    res.status(204).end();
+  });
   r.use(authenticate(db, sessions));
-  r.post("/email-verification/request", limiter, async (_req, res) => {
-    const user = await db.user.findUnique({ where: { id: res.locals.actor.id }, select: { id: true, email: true, emailVerifiedAt: true } });
-    check(user?.email, 400, "EMAIL_REQUIRED", "Add an email address to your profile first.");
-    if (user.emailVerifiedAt) { res.json({ data: { verified: true } }); return; }
+  async function sendVerification(userId: string, email: string) {
     const rawToken = randomBytes(32).toString("base64url");
     const digest = tokenHash(rawToken);
-    await db.passwordReset.create({ data: { userId: user.id, purpose: "email_verification", tokenHash: digest, expiresAt: new Date(Date.now() + 30 * 60 * 1000) } });
+    await db.passwordReset.create({ data: { userId, purpose: "email_verification", tokenHash: digest, expiresAt: new Date(Date.now() + 30 * 60 * 1000) } });
     try {
-      await sendActionEmail({ to: user.email, subject: "Xác minh email ThuêTrọ", action: "xác minh email", url: actionUrl("auth/verify-email", rawToken) });
+      await sendActionEmail({ to: email, subject: "Xác minh email ThuêTrọ", action: "xác minh email", url: actionUrl("auth/verify-email", rawToken) });
     } catch (error) {
-      await db.passwordReset.updateMany({ where: { userId: user.id, purpose: "email_verification", tokenHash: digest, usedAt: null }, data: { usedAt: new Date() } });
+      await db.passwordReset.updateMany({ where: { userId, purpose: "email_verification", tokenHash: digest, usedAt: null }, data: { usedAt: new Date() } });
       throw error;
     }
-    await db.passwordReset.updateMany({ where: { userId: user.id, purpose: "email_verification", tokenHash: { not: digest }, usedAt: null }, data: { usedAt: new Date() } });
+    await db.passwordReset.updateMany({ where: { userId, purpose: "email_verification", tokenHash: { not: digest }, usedAt: null }, data: { usedAt: new Date() } });
+  }
+  r.post("/email-verification/request", limiter, async (_req, res) => {
+    const user = await db.user.findUnique({ where: { id: res.locals.actor.id }, select: { id: true, email: true, emailVerifiedAt: true } });
+    check(user?.email, 400, "EMAIL_REQUIRED", "Thêm địa chỉ email vào tài khoản trước khi yêu cầu xác minh.");
+    if (user.emailVerifiedAt) { res.json({ data: { verified: true } }); return; }
+    if (!emailDeliveryReady()) throw new ApiError(503, 'EMAIL_NOT_CONFIGURED', 'Máy chủ chưa cấu hình gửi email xác minh.');
+    await sendVerification(user.id, user.email);
     res.json({ data: { verified: false, sent: true } });
-  });
-  r.post("/logout", async (req, res) => {
-    const input = z.object({ refreshToken: z.string().max(100).optional() }).strict().parse(req.body ?? {});
-    if (input.refreshToken) await db.authSession.updateMany({ where: { userId: res.locals.actor.id, tokenHash: hashSecret(input.refreshToken), deviceLabel: 'refresh', revokedAt: null }, data: { revokedAt: new Date() } });
-    await sessions.revoke(res.locals.token);
-    res.status(204).end();
   });
   r.get("/me", async (_req, res) => {
     res.json({

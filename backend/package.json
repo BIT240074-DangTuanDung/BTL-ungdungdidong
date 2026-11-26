@@ -5,7 +5,9 @@
   "description": "Backend for TroHome",
   "main": "dist/server.js",
   "scripts": {
-    "dev": "prisma migrate deploy && tsx watch src/server.ts",
+    "dev": "tsx watch src/server.ts",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "jobs:run": "node dist/worker.js",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",

@@ -2,6 +2,7 @@ import type { PrismaClient } from "@prisma/client";
 import { lockRoom } from "./access";
 import { notify } from "./notifications";
 import { releaseResident, transactionOptions } from "./rental";
+import { hasContractTerms } from "./contract-terms";
 
 /** Close contracts whose end date has passed, preserving a pending renewal for host review. */
 export async function closeExpiredContracts(db: PrismaClient, now = new Date()) {
@@ -21,6 +22,7 @@ export async function closeExpiredContracts(db: PrismaClient, now = new Date()) 
   for (const contract of expired) {
     const changed = await db.$transaction(async (tx) => {
       await lockRoom(tx, contract.roomId);
+      if (await hasContractTerms(tx, contract.id)) return false;
       const result = await tx.contract.updateMany({
         where: { id: contract.id, active: true, endDate: { lte: today }, rentalRequests: { none: { status: "pending", type: "renewal" } } },
         data: { active: false },

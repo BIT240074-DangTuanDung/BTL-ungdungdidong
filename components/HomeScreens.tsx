@@ -1,28 +1,31 @@
-import {
-  router } from 'expo-router';
+import { actionAlert } from '@/lib/action-feedback';
+import { useBackendFeatures } from '@/components/FeatureAccess';
+import { router, type Href } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
 import { useMemo,
   useState,
   type ComponentProps } from 'react';
-import { Alert,
-  Image,
+import { Image,
   Pressable,
   ScrollView,
   StyleSheet,
+  View as PlainView,
 } from 'react-native';
 
 import { Text, View } from '@/components/Themed';
 import { useRental } from '@/context/RentalContext';
-import { paymentMonth } from '@/lib/business';
+import { currentFinanceMonth, useFinanceReport, type FinanceSummary } from '@/hooks/useFinanceReport';
+import { backendUrl } from '@/lib/backend';
+import { marketplaceEnabled } from '@/lib/marketplace';
 import { demoRoomPhotos, getRoomPhoto } from '@/lib/room-photos';
-import { calcInvoiceTotal, formatVnd } from '@/lib/format';
+import { formatPeriod, formatVnd } from '@/lib/format';
 import type { Room } from '@/lib/types';
 
 const BLUE = '#0870D8';
 const INK = '#17243B';
 const MUTED = '#7C8799';
 
-type Action = { label: string; icon: string; route: string; tint: string };
+type Action = { label: string; icon: string; route: Href; tint: string };
 const SYMBOLS: Record<string, ComponentProps<typeof SymbolView>['name']> = {
   home: { ios: 'house.fill', android: 'home', web: 'home' },
   map: { ios: 'map.fill', android: 'map', web: 'map' },
@@ -40,7 +43,7 @@ const SYMBOLS: Record<string, ComponentProps<typeof SymbolView>['name']> = {
 
 function QuickAction({ action, compact = false }: { action: Action; compact?: boolean }) {
   return (
-    <Pressable accessibilityRole="button" onPress={() => router.push(action.route as never)} style={[styles.quickAction, compact && styles.managementAction]}>
+    <Pressable accessibilityRole="button" onPress={() => action.route === '/tenants' ? router.push(action.route) : router.navigate(action.route)} style={[styles.quickAction, compact && styles.managementAction]}>
       <View style={[styles.quickIcon, { backgroundColor: action.tint }]}>
         <SymbolView name={SYMBOLS[action.icon]} tintColor={BLUE} size={22} />
       </View>
@@ -60,7 +63,7 @@ function FeaturedRoom({ room }: { room: Room }) {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Xem chi tiết phòng ${room.code}`}
-        onPress={() => router.push({ pathname: '/room/[id]', params: { id: room.id } })}>
+        onPress={() => router.navigate({ pathname: '/room/[id]', params: { id: room.id } })}>
         {photo ? (
           <View style={styles.roomPhotoWrap}>
             <Image source={photo.source} style={styles.roomPhoto} resizeMode="cover" />
@@ -89,7 +92,7 @@ function FeaturedRoom({ room }: { room: Room }) {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={saved ? 'Bỏ lưu phòng' : 'Lưu phòng'}
-        onPress={() => store.currentUser ? void store.toggleFavorite(room.id).catch(error => Alert.alert('Chưa lưu được', error instanceof Error ? error.message : 'Vui lòng thử lại.')) : router.push('/auth/login')}
+        onPress={() => store.currentUser ? void store.toggleFavorite(room.id).catch(error => actionAlert('Chưa lưu được', error instanceof Error ? error.message : 'Vui lòng thử lại.')) : router.push('/auth/login')}
         style={styles.favoriteButton}>
         <SymbolView name={{ ios: saved ? 'heart.fill' : 'heart', android: saved ? 'favorite' : 'favorite_border', web: saved ? 'favorite' : 'favorite_border' }} tintColor={saved ? '#F04466' : '#4A5A70'} size={21} />
       </Pressable>
@@ -169,36 +172,51 @@ function TenantHome() {
   );
 }
 
+const quickActions: Action[] = [
+  { label: 'Phòng trọ', icon: 'room', route: { pathname: '/rooms', params: { filter: 'all', mode: 'list', kind: 'all', propertyId: '' } }, tint: '#EAF3FF' },
+  { label: 'Người thuê', icon: 'people', route: '/tenants', tint: '#EAF3FF' },
+  { label: 'Hóa đơn', icon: 'invoice', route: '/invoices', tint: '#EAF3FF' },
+  { label: 'Sửa chữa', icon: 'repair', route: '/repairs', tint: '#EAF3FF' },
+  { label: 'Thống kê', icon: 'chart', route: '/revenue', tint: '#EAF3FF' },
+  { label: 'Cài đặt', icon: 'settings', route: '/profile', tint: '#EAF3FF' },
+];
+const browseAction: Action = { label: 'Tìm phòng', icon: 'map', route: '/find-room', tint: '#EAF3FF' };
+const campaignAction: Action = { label: 'Quảng cáo và khuyến mãi', icon: 'energy', route: '/landlord-campaigns', tint: '#EAF3FF' };
+
+export function HostManagement() {
+  const features = useBackendFeatures();
+  const actions: Action[] = [...quickActions,
+    { label: 'Khu trọ', icon: 'home', route: '/properties', tint: '#EAF3FF' },
+    { label: 'Yêu cầu thuê', icon: 'people', route: '/requests', tint: '#EAF3FF' },
+    ...(backendUrl ? [{ label: 'Thanh toán', icon: 'invoice', route: '/payments' as const, tint: '#EAF3FF' }] : [])];
+  if (marketplaceEnabled) actions.push(browseAction,
+    { label: 'Phòng đang cho thuê', icon: 'room', route: '/landlord-listings', tint: '#EAF3FF' });
+  if (backendUrl) actions.push(campaignAction);
+  if (features?.referralPrograms) actions.push({ label: 'Giới thiệu', icon: 'people', route: '/landlord-referrals', tint: '#EAF3FF' });
+  return <ScrollView contentContainerStyle={styles.page}>
+    <View style={styles.managementGrid}>{actions.map(action => <QuickAction key={action.label} action={action} compact />)}</View>
+  </ScrollView>;
+}
+
 export function HostDashboard() {
   const store = useRental();
-  const thisMonth = new Date().toISOString().slice(0, 7);
+  const features = useBackendFeatures();
+  const thisMonth = currentFinanceMonth();
+  const finance = useFinanceReport<FinanceSummary>(`/landlord/finance?month=${thisMonth}`, store.currentUser?.id);
   const totalRooms = store.rooms.length;
   const occupied = store.rooms.filter((room) => room.status === 'occupied').length;
   const vacant = store.rooms.filter((room) => room.status === 'vacant').length;
   const occupancy = totalRooms ? Math.round((occupied / totalRooms) * 100) : 0;
-  const revenue = store.invoices.filter((invoice) => invoice.status === 'paid' && paymentMonth(invoice.paidAt) === thisMonth)
-    .reduce((sum, invoice) => {
-      const room = store.roomById(invoice.roomId);
-      return sum + calcInvoiceTotal(invoice, room?.electricityRate ?? 0, room?.waterRate ?? 0);
-    }, 0);
   const requests = store.inquiries.filter((item) => item.status === 'new').slice(0, 4);
   const featuredRoom = store.rooms.find((room) => room.status === 'vacant') ?? store.rooms[0];
   const featuredPhoto = getRoomPhoto(featuredRoom);
   const stats = [
-    { label: 'Tổng số phòng', value: totalRooms, icon: 'room', color: '#EAF3FF' },
-    { label: 'Đang cho thuê', value: occupied, icon: 'people', color: '#ECF8F2' },
-    { label: 'Phòng trống', value: vacant, icon: 'room', color: '#F0EEFF' },
-    { label: 'Tỷ lệ lấp đầy', value: `${occupancy}%`, icon: 'chart', color: '#FFF3E9' },
-  ];
-  const tools: Action[] = [
-    { label: 'Phòng trọ', icon: 'room', route: '/rooms', tint: '#EAF3FF' },
-    { label: 'Người thuê', icon: 'people', route: '/tenants', tint: '#EAF3FF' },
-    { label: 'Hóa đơn', icon: 'invoice', route: '/invoices', tint: '#EAF3FF' },
-    { label: 'Điện nước', icon: 'energy', route: '/invoice/new', tint: '#EAF3FF' },
-    { label: 'Sửa chữa', icon: 'repair', route: '/repairs', tint: '#EAF3FF' },
-    { label: 'Thống kê', icon: 'chart', route: '/revenue', tint: '#EAF3FF' },
-    { label: 'Cài đặt', icon: 'settings', route: '/profile', tint: '#EAF3FF' },
-  ];
+    { label: 'Tổng số phòng', value: totalRooms, icon: 'room', color: '#EAF3FF', filter: 'all', mode: 'list' },
+    { label: 'Đang cho thuê', value: occupied, icon: 'people', color: '#ECF8F2', filter: 'occupied', mode: 'list' },
+    { label: 'Phòng trống', value: vacant, icon: 'room', color: '#F0EEFF', filter: 'vacant', mode: 'list' },
+    { label: 'Tỷ lệ lấp đầy', value: `${occupancy}%`, icon: 'chart', color: '#FFF3E9', filter: 'all', mode: 'occupancy' },
+  ] as const;
+  const tools = [...quickActions, ...(marketplaceEnabled ? [browseAction] : [])];
 
   return (
     <ScrollView contentContainerStyle={styles.page} showsVerticalScrollIndicator={false}>
@@ -207,7 +225,7 @@ export function HostDashboard() {
           <View style={styles.avatar}><Text style={styles.avatarText}>{(store.currentUser?.fullName ?? 'C').slice(0, 1).toUpperCase()}</Text></View>
           <View style={styles.greetingCopy}>
             <Text style={styles.eyebrow}>CHỦ TRỌ</Text>
-            <Text style={styles.greeting}>Xin chào, {store.currentUser?.fullName?.split(' ').slice(-1)[0] ?? 'Anh Minh'}</Text>
+            <Text style={styles.greeting}>Xin chào, {store.currentUser?.fullName?.split(' ').slice(-1)[0] ?? 'bạn'}</Text>
           </View>
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel="Thông báo" onPress={() => router.push('/notifications')} style={styles.iconButton}>
@@ -215,17 +233,19 @@ export function HostDashboard() {
         </Pressable>
       </View>
 
-      <View style={styles.revenueCard}>
-        <Text style={styles.revenueMonth}>Tổng quan tháng {new Date().getMonth() + 1}/{new Date().getFullYear()}</Text>
-        <View style={styles.revenueLine}>
-          <View><Text style={styles.revenueLabel}>Doanh thu đã thu</Text><Text style={styles.revenueValue}>{formatVnd(revenue)}</Text></View>
-          <View style={styles.revenueCoin}><SymbolView name={{ ios: 'creditcard.fill', android: 'payments', web: 'payments' }} tintColor="#FFFFFF" size={28} /></View>
-        </View>
-        <Pressable accessibilityRole="button" onPress={() => router.push('/revenue')} style={styles.revenueLink}><Text style={styles.revenueLinkText}>Xem báo cáo doanh thu  ›</Text></Pressable>
-      </View>
+      <Pressable accessibilityRole="button" accessibilityHint="Mở báo cáo doanh thu"
+        onPress={() => router.navigate('/revenue')} style={styles.revenueCard}>
+        <Text style={styles.revenueMonth}>Tổng quan · {formatPeriod(thisMonth)}</Text>
+        <PlainView style={styles.revenueLine}>
+          <PlainView><Text style={styles.revenueLabel}>Doanh thu đã thu</Text><Text style={styles.revenueValue}>{
+            finance.data ? formatVnd(Number(finance.data.received)) : finance.loading ? 'Đang tải…' : '—'}</Text></PlainView>
+          <PlainView style={styles.revenueCoin}><SymbolView name={{ ios: 'creditcard.fill', android: 'payments', web: 'payments' }} tintColor="#FFFFFF" size={28} /></PlainView>
+        </PlainView>
+        <Text style={styles.revenueLinkText}>{finance.error ? 'Chưa tải được doanh thu · Mở báo cáo để thử lại' : 'Xem báo cáo doanh thu  ›'}</Text>
+      </Pressable>
 
       {featuredRoom && featuredPhoto && (
-        <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/room/[id]', params: { id: featuredRoom.id } })} style={styles.hostPhotoCard}>
+        <Pressable accessibilityRole="button" onPress={() => router.navigate({ pathname: '/room/[id]', params: { id: featuredRoom.id } })} style={styles.hostPhotoCard}>
           <Image source={featuredPhoto.source} style={styles.hostRoomPhoto} resizeMode="cover" />
           <View style={styles.hostPhotoCopy}>
             <Text style={styles.hostPhotoEyebrow}>PHÒNG NỔI BẬT</Text>
@@ -238,14 +258,22 @@ export function HostDashboard() {
       )}
 
       <View style={styles.statsGrid}>{stats.map((item) => (
-        <View key={item.label} style={styles.statCard}>
+        <Pressable key={item.label} accessibilityRole="button" style={styles.statCard}
+          onPress={() => router.navigate({ pathname: '/rooms', params: { filter: item.filter, mode: item.mode, kind: 'all', propertyId: '' } })}>
           <View style={[styles.statIcon, { backgroundColor: item.color }]}><SymbolView name={SYMBOLS[item.icon]} tintColor={BLUE} size={19} /></View>
           <Text style={styles.statValue}>{item.value}</Text><Text style={styles.statLabel}>{item.label}</Text>
-        </View>
+        </Pressable>
       ))}</View>
 
-      <View style={styles.sectionHeader}><Text style={styles.sectionTitle}>Quản lý nhanh</Text><Pressable onPress={() => router.push('/properties')}><Text style={styles.seeAll}>Tất cả ›</Text></Pressable></View>
+      <View style={styles.sectionHeader}><Text style={styles.sectionTitle}>Quản lý nhanh</Text><Pressable accessibilityRole="button" onPress={() => router.navigate('/management')}><Text style={styles.seeAll}>Tất cả ›</Text></Pressable></View>
+      {backendUrl && <Pressable accessibilityRole="button" accessibilityLabel={campaignAction.label}
+        onPress={() => router.navigate(campaignAction.route)} style={styles.campaignShortcut}>
+        <SymbolView name={SYMBOLS.energy} tintColor={BLUE} size={22} />
+        <Text style={styles.campaignLabel}>{campaignAction.label}</Text>
+        <Text style={styles.seeAll}>›</Text>
+      </Pressable>}
       <View style={styles.managementGrid}>{tools.map((action) => <QuickAction key={action.label} action={action} compact />)}</View>
+      {features && !features.campaigns && <Text style={styles.sectionSub}>Quảng cáo và khuyến mãi đang tạm tắt trên máy chủ này.</Text>}
 
       <View style={styles.sectionHeader}><View><Text style={styles.sectionTitle}>Yêu cầu mới</Text><Text style={styles.sectionSub}>Khách đang quan tâm phòng của bạn</Text></View><Pressable onPress={() => router.push('/requests')}><Text style={styles.seeAll}>Xem tất cả ›</Text></Pressable></View>
       {requests.map((request) => {
@@ -256,7 +284,8 @@ export function HostDashboard() {
           <SymbolView name={{ ios: 'chevron.right', android: 'chevron_right', web: 'chevron_right' }} tintColor="#9AA6B7" size={17} />
         </Pressable>;
       })}
-      {!requests.length && <View style={styles.emptyRequests}><Text style={styles.emptyText}>Chưa có yêu cầu thuê mới.</Text></View>}
+      {!requests.length && <View style={styles.emptyRequests}><Text style={styles.emptyText}>{store.dataLoading
+        ? 'Đang tải yêu cầu thuê…' : store.dataError || 'Chưa có yêu cầu thuê mới.'}</Text></View>}
     </ScrollView>
   );
 }
@@ -320,14 +349,13 @@ const styles = StyleSheet.create({
   perMonth: { color: '#6A778B', fontSize: 10, fontWeight: '500' },
   favoriteButton: { position: 'absolute', right: 10, top: 10, width: 34, height: 34, borderRadius: 18, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', elevation: 2 },
   emptyText: { color: MUTED, textAlign: 'center', fontSize: 12, paddingVertical: 12 },
-  revenueCard: { backgroundColor: '#0866D9', borderRadius: 16, padding: 15, gap: 10 },
-  revenueMonth: { color: '#DCEBFF', fontSize: 10, fontWeight: '600' },
+  revenueCard: { backgroundColor: '#0755B7', borderRadius: 16, padding: 15, gap: 10 },
+  revenueMonth: { color: '#EBF3FF', fontSize: 12, fontWeight: '600' },
   revenueLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   revenueLabel: { color: '#FFFFFF', fontSize: 12 },
   revenueValue: { color: '#FFFFFF', fontSize: 23, lineHeight: 30, fontWeight: '800' },
   revenueCoin: { width: 46, height: 46, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.18)' },
-  revenueLink: { alignSelf: 'flex-start', paddingTop: 4 },
-  revenueLinkText: { color: '#DDEBFF', fontSize: 10, fontWeight: '700' },
+  revenueLinkText: { color: '#EBF3FF', fontSize: 12, fontWeight: '700' },
   hostPhotoCard: { minHeight: 116, flexDirection: 'row', overflow: 'hidden', borderRadius: 15, borderWidth: 1, borderColor: '#E5EBF3', backgroundColor: '#FFFFFF' },
   hostRoomPhoto: { width: 128, minHeight: 116, backgroundColor: '#EAF3FF' },
   hostPhotoCopy: { flex: 1, justifyContent: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 10 },
@@ -342,6 +370,9 @@ const styles = StyleSheet.create({
   statValue: { color: INK, fontSize: 16, fontWeight: '800' },
   statLabel: { color: MUTED, fontSize: 9 },
   managementGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 13, paddingVertical: 4 },
+  campaignShortcut: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10,
+    borderRadius: 12, paddingHorizontal: 14, backgroundColor: '#EAF3FF' },
+  campaignLabel: { flex: 1, color: INK, fontSize: 14, fontWeight: '700' },
   managementAction: { flexBasis: '25%', flexGrow: 0, flexShrink: 0 },
   requestCard: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 9, padding: 10, borderRadius: 12, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E9EDF3' },
   requestAvatar: { width: 34, height: 34, borderRadius: 18, backgroundColor: '#E6F1FF', alignItems: 'center', justifyContent: 'center' },

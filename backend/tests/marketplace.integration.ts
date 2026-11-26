@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { PrismaClient } from '@prisma/client';
 import request from 'supertest';
+import bcrypt from 'bcryptjs';
 import { createApp } from '../src/app';
-import { Sessions } from '../src/services/sessions';
-import { hashSecret } from '../src/services/sessions';
+import { publishQaListing } from './fixtures/publish-qa-listing';
+import { hashSecret, Sessions } from '../src/services/sessions';
 import { JwtSessions } from '../src/services/jwt-sessions';
-import { randomBytes } from 'node:crypto';
 
 process.loadEnvFile('.env');
+// Registration tests must never send email to a real provider.
+delete process.env.RESEND_API_KEY;
 const target = process.argv[2];
-assert.match(target ?? '', /^trohome_restore_\d+$/);
+assert.ok(process.env.NODE_ENV !== 'production' && (target === 'trohome_test' || /^trohome_restore_\d+$/.test(target ?? '')));
 const url = new URL(process.env.DATABASE_URL!);
 assert.ok(['localhost', '127.0.0.1'].includes(url.hostname));
 url.pathname = '/' + target;
@@ -21,8 +24,12 @@ let checks = 0;
 async function main() {
   try {
     await db.$transaction(async tx => {
-      const users = await Promise.all(['admin', 'host', 'host', 'tenant'].map((role, index) => tx.user.create({ data: { username: 'marketplace_test_' + randomUUID(), passwordHash: 'fixture', role: role as 'admin' | 'host' | 'tenant', fullName: 'Integration ' + index, phone: '0900000000' } })));
-      const [admin, host, other, tenant] = users;
+      const [identity] = await tx.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
+      assert.equal(identity.name, target);
+      const password = randomUUID();
+      const passwordHash = await bcrypt.hash(password, 10);
+      const users = await Promise.all(['admin', 'host', 'host'].map((role, index) => tx.user.create({ data: { username: 'marketplace_test_' + randomUUID(), passwordHash, role: role as 'admin' | 'host' | 'tenant', fullName: 'Integration ' + index, phone: '0900000000' } })));
+      const [admin, host, other] = users;
       await tx.landlordProfile.createMany({ data: [{ userId: host.id, displayName: 'Owner', status: 'APPROVED' }, { userId: other.id, displayName: 'Other', status: 'PENDING' }] });
       const property = await tx.property.create({ data: { ownerId: host.id, name: 'Integration property', address: 'Test address' } });
       const room = await tx.room.create({ data: { propertyId: property.id, code: 'TEST', floor: 1, area: 25, price: 3000000, deposit: 0, electricityRate: 3000, waterRate: 10000, listed: true, description: 'Private room management text' } });
@@ -30,6 +37,16 @@ async function main() {
       const tokens = users.map(user => 'Bearer ' + sessions.issue(user.id, user.passwordHash).token);
       const apiDb = new Proxy(tx, { get(object, key) { if (key === '$transaction') return async (fn: (client: typeof tx) => unknown) => fn(tx); return Reflect.get(object, key); } });
       const app = createApp(apiDb as unknown as PrismaClient, { sessions });
+      const username = 'marketplace_test_' + randomUUID();
+      const signup = { username, password, role: 'tenant', fullName: 'QA Applicant', email: username + '@example.test', phone: '0900000000' };
+      const registered = (await request(app).post('/api/auth/register').send(signup).expect(201)).body.data;
+      const tenant = await tx.user.findUniqueOrThrow({ where: { id: registered.id } });
+      assert.ok(tenant.tenantId);
+      const applicantTenant = await tx.tenant.findUniqueOrThrow({ where: { id: tenant.tenantId } });
+      assert.equal(await tx.tenancy.count({ where: { tenantId: applicantTenant.id } }), 0);
+      assert.equal(await tx.landlordTenant.count({ where: { tenantId: applicantTenant.id } }), 0); checks++;
+      const signedTenant = (await request(app).post('/api/auth/login').send({ username, password }).expect(200)).body.data;
+      tokens.push('Bearer ' + signedTenant.token); checks++;
       const body = { roomId: room.id, title: 'Tin kiểm thử', description: 'Nội dung được kiểm duyệt', price: '3100000' };
       await request(app).post('/api/v1/landlord/listings').send(body).expect(401); checks++;
       await request(app).post('/api/v1/landlord/listings').set('Authorization', tokens[3]).send(body).expect(403); checks++;
@@ -46,7 +63,43 @@ async function main() {
       assert.equal(publicData.price, '3100000'); assert.equal(publicData.description, body.description); assert.equal(publicData.decisionNote, undefined); checks++;
       await request(app).post('/api/v1/admin/listings/' + listing.id + '/decision').set('Authorization', tokens[0]).send({ version: 1, status: 'HIDDEN', reason: 'Stale request' }).expect(409); checks++;
       await request(app).patch('/api/rooms/' + room.id).set('Authorization', tokens[1]).send({ listed: true }).expect(409); checks++;
-      await tx.landlordProfile.update({ where: { userId: other.id }, data: { status: 'APPROVED' } });
+      const adminAuth = { Authorization: tokens[0] };
+      for (const endpoint of ['/api/v1/admin/dashboard', '/api/v1/admin/statistics/overview', '/api/v1/admin/landlords', '/api/v1/admin/listings', '/api/admin/users', '/api/admin/reports']) {
+        await request(app).get(endpoint).expect(401);
+        for (const token of [tokens[1], tokens[3]]) await request(app).get(endpoint).set('Authorization', token).expect(403);
+        checks++;
+      }
+      await request(app).post('/api/auth/admin-login/').send({ username: host.username, password }).expect(403);
+      const login = (await request(app).post('/api/auth/admin-login').send({ username: admin.username, password }).expect(200)).body.data;
+      const signedIn = { Authorization: 'Bearer ' + login.token };
+      await request(app).get('/api/v1/admin/dashboard').set(signedIn).expect(200);
+      await request(app).post('/api/auth/logout').set(signedIn).send(login.refreshToken ? { refreshToken: login.refreshToken } : {}).expect(204);
+      await request(app).get('/api/v1/admin/dashboard').set(signedIn).expect(401); checks++;
+      const hostSearch = { q: 'marketplace_test_', role: 'host', limit: 1 };
+      const firstPage = (await request(app).get('/api/admin/users').set(adminAuth).query(hostSearch).expect(200)).body;
+      const nextPage = (await request(app).get('/api/admin/users').set(adminAuth).query({ ...hostSearch, page: 2 }).expect(200)).body;
+      assert.ok(firstPage.pagination.hasMore);
+      assert.notEqual(firstPage.data[0].id, nextPage.data[0].id); checks++;
+      const dashboard = (await request(app).get('/api/v1/admin/dashboard').set(adminAuth).expect(200)).body.data;
+      assert.equal(dashboard.pendingLandlords, await tx.landlordProfile.count({ where: { status: 'PENDING' } })); checks++;
+      const profiles = (await request(app).get('/api/v1/admin/landlords').set(adminAuth).query({ q: other.username, status: 'PENDING', limit: 1 })).body;
+      assert.equal(profiles.pagination.total, 1);
+      const decisionPath = '/api/v1/admin/landlords/' + other.id + '/status';
+      const rejection = { status: 'REJECTED', version: profiles.data[0].version, reason: 'Fixture review' };
+      await request(app).post(decisionPath).set('Authorization', tokens[2]).send(rejection).expect(403);
+      await request(app).post(decisionPath).set(adminAuth).send(rejection).expect(200);
+      await request(app).post(decisionPath).set(adminAuth).send(rejection).expect(409);
+      await request(app).post('/api/v1/landlord/listings').set('Authorization', tokens[2]).send(body).expect(403);
+      await request(app).post(decisionPath).set(adminAuth).send({ ...rejection, status: 'APPROVED', version: rejection.version + 1 }).expect(200);
+      const history = await tx.auditLog.findMany({ where: { entityId: other.id, actorId: admin.id } });
+      assert.equal(history.length, 2);
+      assert.ok(history.every(event => event.createdAt && (event.details as {reason:string}).reason === rejection.reason)); checks++;
+      const accounts = (await request(app).get('/api/admin/users').set(adminAuth).query({ role: 'tenant', q: tenant.username, limit: 1 })).body;
+      assert.equal(accounts.pagination.total, 1);
+      assert.equal(accounts.data[0].passwordHash, undefined);
+      await request(app).patch('/api/admin/users/' + tenant.id).set(adminAuth).send({ disabled: true, reason: 'Fixture review' }).expect(200);
+      await request(app).get('/api/auth/me').set('Authorization', tokens[3]).expect(401);
+      await request(app).patch('/api/admin/users/' + tenant.id).set(adminAuth).send({ disabled: false, reason: 'Fixture review' }).expect(200); checks++;
       await request(app).patch(path).set('Authorization', tokens[2]).send({ ...body, roomId: undefined, version: listing.version }).expect(404); checks++;
       await tx.landlordProfile.update({ where: { userId: host.id }, data: { status: 'SUSPENDED' } });
       await request(app).get('/api/v1/public/listings/' + listing.id).expect(404); checks++;
@@ -59,6 +112,11 @@ async function main() {
       await request(app).patch('/api/admin/reports/' + report.id).set('Authorization', tokens[0]).send({ status: 'investigating' }).expect(200);
       assert.equal((await tx.violationReport.findUniqueOrThrow({ where: { id: report.id } })).resolvedAt, null); checks++;
       assert.equal(await tx.listingDecision.count({ where: { listingId: listing.id } }), 1); checks++;
+      await request(app).patch('/api/admin/reports/' + report.id).set(adminAuth).send({ status: 'resolved', resolutionNote: 'Fixture resolved' }).expect(200);
+      await request(app).patch('/api/admin/reports/' + report.id).set(adminAuth).send({ status: 'dismissed', resolutionNote: 'Fixture dismissed' }).expect(409);
+      const resolved = await tx.violationReport.findUniqueOrThrow({ where: { id: report.id } });
+      assert.ok(resolved.resolvedAt);
+      assert.equal(resolved.resolvedById, admin.id); checks++;
       const owned = (index: number) => ({ Authorization: tokens[index] });
 
       const manualTenant = (await request(app).post('/api/tenants').set(owned(1)).send({ fullName: 'Khách mới', phone: '0900000000', note: 'Ghi chú riêng' }).expect(201)).body.data;
@@ -66,21 +124,119 @@ async function main() {
       await request(app).patch('/api/tenants/' + manualTenant.id + '/note').set(owned(1)).send({ note: 'Ghi chú mới' }).expect(204);
       assert.equal((await tx.landlordTenant.findFirstOrThrow({ where: { ownerId: host.id, tenantId: manualTenant.id } })).note, 'Ghi chú mới'); checks++;
 
-      const applicantTenant = await tx.tenant.create({ data: { fullName: tenant.fullName, phone: tenant.phone } });
-      await tx.user.update({ where: { id: tenant.id }, data: { tenantId: applicantTenant.id } });
       async function publish(owner: number, roomId: string) {
-        const draft = (await request(app).post('/api/v1/landlord/listings').set(owned(owner)).send({ ...body, roomId }).expect(201)).body.data;
-        const pending = (await request(app).post('/api/v1/landlord/listings/' + draft.id + '/submit').set(owned(owner)).send({ version: draft.version }).expect(200)).body.data;
-        return (await request(app).post('/api/v1/admin/listings/' + draft.id + '/decision').set(owned(0)).send({ status: 'PUBLISHED', reason: 'Nội dung đã duyệt', version: pending.version }).expect(200)).body.data;
+        const { draft, pending, published } = await publishQaListing(
+          app, { ...body, roomId, price: owner === 2 ? '2800000' : body.price }, tokens[owner], tokens[0],
+        );
+        assert.equal(draft.status, 'DRAFT');
+        assert.equal(pending.status, 'PENDING_REVIEW');
+        return published;
       }
       const secondProperty = await tx.property.create({ data: { ownerId: other.id, name: 'Second property', address: 'Test address B' } });
       const secondRoom = (await request(app).post('/api/rooms').set(owned(2)).send({ propertyId: secondProperty.id, code: 'TEST-B', floor: 1, area: '20', price: '2800000', electricityRate: '3000', waterRate: '10000', amenities: ['WiFi'], images: ['https://example.test/fixture.jpg'] }).expect(201)).body.data;
       assert.equal(await tx.roomImage.count({ where: { roomId: secondRoom.id } }), 1); checks++;
       assert.equal(await tx.roomAmenity.count({ where: { roomId: secondRoom.id } }), 1); checks++;
+      const propertyBody = { name: 'QA property', address: 'QA Street 22' };
+      const createdProperty = (await request(app).post('/api/properties').set(owned(1)).send(propertyBody).expect(201)).body.data;
+      const propertyPath = '/api/properties/' + createdProperty.id;
+      await request(app).get(propertyPath).set(owned(2)).expect(404);
+      await request(app).delete(propertyPath).set(owned(2)).expect(404);
+      assert.equal((await tx.property.findUniqueOrThrow({ where: { id: createdProperty.id } })).ownerId, host.id); checks++;
+      await request(app).patch(propertyPath).set(owned(2)).send({ name: 'Foreign edit' }).expect(404);
+      await request(app).patch(propertyPath).set(owned(1)).send({ name: ' ' }).expect(400);
+      const changedProperty = (await request(app).patch(propertyPath).set(owned(1)).send({ name: 'Updated property' }).expect(200)).body.data;
+      assert.equal(changedProperty.name, 'Updated property'); checks++;
+      assert.equal(createdProperty.description, '');
+      assert.deepEqual(createdProperty.amenities, []); checks++;
+      const metadata = { description: 'Shared courtyard', amenities: ['WiFi', 'Bike storage, covered'] };
+      const detailed = (await request(app).post('/api/properties').set(owned(1)).send({ ...propertyBody, name: 'Courtyard property', ...metadata }).expect(201)).body.data;
+      const detailPath = '/api/properties/' + detailed.id;
+      const stored = await tx.property.findUniqueOrThrow({ where: { id: detailed.id } });
+      assert.equal(stored.description, metadata.description);
+      assert.deepEqual(stored.amenities, metadata.amenities); checks++;
+      for (const row of [
+        (await request(app).get(detailPath).set(owned(1)).expect(200)).body.data,
+        (await request(app).get('/api/properties').set(owned(1)).expect(200)).body.data.find((item: { id: string }) => item.id === detailed.id),
+      ]) {
+        assert.equal(row.description, metadata.description);
+        assert.deepEqual(row.amenities, metadata.amenities);
+      } checks++;
+      await request(app).patch(detailPath).set(owned(2)).send({ description: 'Unauthorized' }).expect(404);
+      assert.equal((await tx.property.findUniqueOrThrow({ where: { id: detailed.id } })).description, metadata.description); checks++;
+      const edited = (await request(app).patch(detailPath).set(owned(1)).send({ description: '  Updated courtyard  ' }).expect(200)).body.data;
+      assert.equal(edited.description, 'Updated courtyard');
+      assert.deepEqual(edited.amenities, metadata.amenities); checks++;
+      const cleared = (await request(app).patch(detailPath).set(owned(1)).send({ amenities: [] }).expect(200)).body.data;
+      assert.equal(cleared.description, edited.description);
+      assert.deepEqual(cleared.amenities, []); checks++;
+      const roomInput = { propertyId: createdProperty.id, code: 'QA-22', floor: 1, area: '22', price: '2500000', electricityRate: '3500', waterRate: '15000' };
+      await request(app).post('/api/rooms').set(owned(2)).send(roomInput).expect(404);
+      const newRoom = (await request(app).post('/api/rooms').set(owned(1)).send(roomInput).expect(201)).body.data;
+      const roomPath = '/api/rooms/' + newRoom.id;
+      await request(app).get(roomPath).set(owned(2)).expect(404);
+      await request(app).patch(roomPath).set(owned(2)).send({ price: '100' }).expect(404);
+      const changedRoom = (await request(app).patch(roomPath).set(owned(1)).send({ area: '24', price: '2550000', maxOccupants: 2, amenities: ['WiFi'] }).expect(200)).body.data;
+      assert.equal(changedRoom.maxOccupants, 2);
+      assert.equal(Number(changedRoom.price), 2550000);
+      assert.deepEqual(changedRoom.amenities, ['WiFi']); checks++;
+      await request(app).patch(roomPath + '/status').set(owned(1)).send({ status: 'maintenance' }).expect(200);
+      await request(app).post('/api/contracts').set(owned(1)).send({ roomId: newRoom.id, tenantId: manualTenant.id, startDate: '2025-01-01', monthlyRent: '2550000' }).expect(409); checks++;
+      await request(app).patch(roomPath + '/status').set(owned(1)).send({ status: 'vacant' }).expect(200);
+      await tx.room.update({ where: { id: newRoom.id }, data: { currentOccupantsCount: 2 } });
+      await request(app).post('/api/contracts').set(owned(1)).send({ roomId: newRoom.id, tenantId: manualTenant.id, startDate: '2025-01-01', monthlyRent: '2550000' }).expect(409);
+      assert.equal(await tx.contract.count({ where: { roomId: newRoom.id } }), 0); checks++;
       const firstAd = await publish(1, room.id);
+      const storedAd = await tx.roomListing.findUniqueOrThrow({ where: { id: firstAd.id } });
+      assert.equal(storedAd.status, 'PUBLISHED');
+      assert.ok(storedAd.submittedAt && storedAd.publishedAt && storedAd.submittedAt <= storedAd.publishedAt);
+      checks++;
+      const server = app.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      try {
+        const health = await request(server).get('/api/health').expect(200);
+        assert.equal(health.body.data.database, 'connected');
+        const detail = await request(server).get('/api/v1/public/listings/' + firstAd.id).expect(200);
+        assert.equal(detail.body.data.id, firstAd.id);
+        checks++;
+      } finally {
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      }
+      await request(app).patch('/api/properties/' + property.id).set(owned(1)).send({ address: property.address, ...metadata }).expect(200);
+      await request(app).get('/api/v1/public/listings/' + firstAd.id).expect(200); checks++;
       const secondAd = await publish(2, secondRoom.id);
+      const moderationRoom = (await request(app).post('/api/rooms').set(owned(1)).send({ ...roomInput, code: 'QA-review' }).expect(201)).body.data;
+      const blocked = (await request(app).post('/api/v1/landlord/listings').set(owned(1)).send({ ...body, roomId: moderationRoom.id }).expect(201)).body.data;
+      const pending = (await request(app).post('/api/v1/landlord/listings/' + blocked.id + '/submit').set(owned(1)).send({ version: blocked.version }).expect(200)).body.data;
+      await request(app).post('/api/v1/admin/listings/' + blocked.id + '/decision').set(adminAuth).send({ version: pending.version, status: 'REJECTED', reason: 'Test moderation' }).expect(200);
+      await request(app).get('/api/v1/public/listings/' + blocked.id).expect(404); checks++;
+      const visible = await publish(1, moderationRoom.id);
+      await request(app).post('/api/v1/admin/listings/' + visible.id + '/decision').set(adminAuth).send({ version: visible.version, status: 'HIDDEN', reason: 'Test moderation' }).expect(200);
+      await request(app).get('/api/v1/public/listings/' + visible.id).expect(404); checks++;
+      process.env.MARKETPLACE_ENABLED = 'false';
+      await tx.room.update({ where: { id: moderationRoom.id }, data: { listed: true } });
+      await request(app).get('/api/public/rooms/' + moderationRoom.id).expect(404); checks++;
+      await tx.room.update({ where: { id: room.id }, data: { listed: true } });
+      await tx.landlordProfile.update({ where: { userId: host.id }, data: { status: 'PENDING' } });
+      await request(app).patch('/api/admin/rooms/' + room.id).set(adminAuth).send({ listed: true }).expect(409); checks++;
+      await request(app).get('/api/public/rooms/' + room.id).expect(404); checks++;
+      const search = await request(app).get('/api/rooms').query({ q: room.code, propertyId: property.id }).set(owned(3)).expect(200);
+      assert.ok(search.body.data.every((row: { id: string }) => row.id !== room.id)); checks++;
+      await tx.landlordProfile.update({ where: { userId: host.id }, data: { status: 'APPROVED' } });
+      await request(app).get('/api/public/rooms/' + room.id).expect(200); checks++;
+      process.env.MARKETPLACE_ENABLED = 'true';
       const discovery = (await request(app).get('/api/v1/public/listings?q=Tin').expect(200)).body.data;
       assert.ok([firstAd.id, secondAd.id].every(id => discovery.some((row: { id: string }) => row.id === id))); checks++;
+      const browse = (query: Record<string, string | number>) => request(app).get('/api/v1/public/listings').query(query).expect(200);
+      const base = { q: body.title, location: 'Test address', limit: 1 };
+      const cheap = (await browse({ ...base, sort: 'price_asc' })).body;
+      const expensive = (await browse({ ...base, sort: 'price_asc', page: 2 })).body;
+      assert.equal(cheap.data[0].id, secondAd.id);
+      assert.equal(expensive.data[0].id, firstAd.id);
+      assert.ok(cheap.pagination.hasMore);
+      assert.equal((await browse({ ...base, sort: 'price_desc' })).body.data[0].id, firstAd.id); checks++;
+      const filtered = (await browse({ ...base, location: 'address B', minPrice: '2700000', maxPrice: '2900000', amenity: 'WiFi' })).body;
+      assert.deepEqual(filtered.data.map((r: {id:string}) => r.id), [secondAd.id]);
+      assert.equal((await browse({ ...base, location: 'no-such-location' })).body.pagination.total, 0); checks++;
       const publicInquiry = (await request(app).post('/api/v1/public/inquiries').send({ roomId: room.id, listingId: firstAd.id, name: 'Khách xem tin', phone: '0912345678', message: 'Xin hẹn xem phòng.' }).expect(201)).body.data;
       assert.equal(publicInquiry.userId, null); assert.equal(publicInquiry.listingId, firstAd.id); checks++;
       assert.equal(await tx.notification.count({ where: { userId: host.id, type: 'inquiry' } }), 1); checks++;
@@ -98,7 +254,19 @@ async function main() {
       await request(app).patch('/api/inquiries/' + firstRequest.id + '/status').set(owned(1)).send({ status: 'accepted' }).expect(200);
       await request(app).get('/api/v1/public/listings/' + firstAd.id).expect(404); checks++;
       const today = new Date().toISOString().slice(0, 10);
-      const contract = (await request(app).post('/api/contracts').set(owned(1)).send({ roomId: room.id, tenantId: applicantTenant.id, startDate: '2025-01-01', monthlyRent: '3100000' }).expect(201)).body.data;
+      const inbox = (await request(app).get('/api/inquiries').set(owned(1)).expect(200)).body.data;
+      const accepted = inbox.find((item: { id: string }) => item.id === firstRequest.id);
+      assert.equal(accepted.status, 'accepted');
+      assert.equal(accepted.user.tenantId, applicantTenant.id);
+      assert.equal(accepted.roomId, room.id); checks++;
+      const contractInput = { inquiryId: accepted.id, roomId: accepted.roomId, tenantId: accepted.user.tenantId, startDate: '2025-01-01', monthlyRent: '3100000' };
+      const makeContract = (actor: number, input: typeof contractInput) => request(app).post('/api/contracts').set(owned(actor)).send(input);
+      await makeContract(2, contractInput).expect(404); checks++;
+      await makeContract(1, { ...contractInput, roomId: newRoom.id }).expect(409); checks++;
+      await makeContract(1, { ...contractInput, tenantId: manualTenant.id }).expect(409); checks++;
+      await makeContract(1, { ...contractInput, inquiryId: randomUUID() }).expect(409); checks++;
+      const contract = (await makeContract(1, contractInput).expect(201)).body.data;
+      await makeContract(1, contractInput).expect(409); checks++;
       await request(app).get('/api/contracts/' + contract.id).set(owned(2)).expect(404); checks++;
       const invoice = (await request(app).post('/api/invoices').set(owned(1)).send({ contractId: contract.id, period: today.slice(0, 7), electricityOld: '1', electricityNew: '3', waterOld: '0', waterNew: '1', other: '0', otherNote: '' }).expect(201)).body.data;
       await request(app).get('/api/invoices/' + invoice.id).set(owned(3)).expect(200); checks++;
@@ -127,6 +295,17 @@ async function main() {
       await request(jwtApp).get('/api/auth/me').set('Authorization', 'Bearer ' + refreshed.token).expect(401); checks++;
       await request(jwtApp).post('/api/auth/refresh').send({ refreshToken: refreshed.refreshToken }).expect(401); checks++;
       delete process.env.JWT_SECRET;
+      const invitedName = 'invited_' + randomUUID();
+      const invitation = (await request(app).post('/api/v1/tenancies/rooms/' + secondRoom.id + '/invitations').set(owned(2)).expect(201)).body.data;
+      const invited = (await request(app).post('/api/auth/register').send({
+        ...signup, username: invitedName, email: invitedName + '@example.test',
+        invitation: { code: invitation.code, propertyId: secondProperty.id },
+      }).expect(201)).body.data;
+      const pendingLink = await tx.tenantInvitation.findUniqueOrThrow({ where: { id: invitation.id } });
+      assert.equal(pendingLink.roomId, secondRoom.id);
+      assert.equal(pendingLink.tenantId, invited.tenantId);
+      assert.equal(pendingLink.status, 'pending');
+      assert.equal(await tx.tenancy.count({ where: { tenantId: invited.tenantId } }), 0); checks++;
       throw rollback;
     }, { timeout: 60000 });
   } catch (error) { if (error !== rollback) throw error; }

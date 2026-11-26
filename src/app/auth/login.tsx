@@ -2,15 +2,16 @@ import LandlordDirectory from '@/components/LandlordDirectory';
 import {
   PrimaryButton } from '@/components/ui';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { router,
+import { Redirect, router,
   useLocalSearchParams } from 'expo-router';
-import { useEffect,
+import { useCallback, useEffect, useRef,
   useState } from 'react';
 import {
   Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   View,
@@ -22,6 +23,8 @@ import { Text,
 } from '@/components/Themed';
 import { useRental } from '@/context/RentalContext';
 import { backendUrl } from '@/lib/backend';
+import { marketplaceEnabled } from '@/lib/marketplace';
+import { signInDestination } from '@/lib/navigation';
 import { demoRoomPhotos } from '@/lib/room-photos';
 
 const BLUE = '#0866D9';
@@ -45,14 +48,12 @@ export default function LoginScreen() {
   const [rememberLogin, setRememberLogin] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [directoryRefresh, setDirectoryRefresh] = useState(0);
+  const [refreshingDirectory, setRefreshingDirectory] = useState(false);
+  const finishDirectoryRefresh = useCallback(() => setRefreshingDirectory(false), []);
+  const loginInProgress = useRef(false);
 
   useEffect(() => {
-    // Do not prefill credentials in Expo Go development previews. A QR session
-    // should start with a clean login form on each app reload.
-    if (__DEV__) {
-      AsyncStorage.removeItem(REMEMBERED_LOGIN_KEY).catch(() => undefined);
-      return;
-    }
     AsyncStorage.getItem(REMEMBERED_LOGIN_KEY).then((saved) => {
       if (saved) {
         setIdentifier(saved);
@@ -62,6 +63,7 @@ export default function LoginScreen() {
   }, []);
 
   const handleLogin = async () => {
+    if (loginInProgress.current) return;
     setError('');
     const value = identifier.trim();
     if (!value) {
@@ -84,6 +86,7 @@ export default function LoginScreen() {
       setError(`Mật khẩu cần có ít nhất ${backendUrl ? 12 : 8} ký tự.`);
       return;
     }
+    loginInProgress.current = true;
     setSubmitting(true);
     try {
       const user = await store.login(value, password, rememberLogin);
@@ -97,21 +100,27 @@ export default function LoginScreen() {
       } catch {
         // A local storage failure should not block an authenticated session.
       }
-      if (returnTo === '/auth/invitation' && user.role === 'tenant') router.dismissTo('/auth/invitation');
-      else router.replace(returnTo && /^\/listing\/[a-f0-9-]{36}$/.test(returnTo) ? returnTo as never : user.role === 'admin' ? '/profile' : '/(tabs)');
-    } catch {
-      setError('Đã xảy ra lỗi khi đăng nhập. Vui lòng thử lại.');
+      router.dismissTo(signInDestination(returnTo, user.role));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Đã xảy ra lỗi khi đăng nhập. Vui lòng thử lại.');
     } finally {
+      loginInProgress.current = false;
       setSubmitting(false);
     }
   };
 
+  if (store.currentUser && !submitting) return <Redirect href="/(tabs)" />;
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <ScrollView
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
+          refreshControl={marketplaceEnabled ? <RefreshControl refreshing={refreshingDirectory}
+            onRefresh={() => {
+              setRefreshingDirectory(true);
+              setDirectoryRefresh(version => version + 1);
+            }} tintColor={BLUE} /> : undefined}
           showsVerticalScrollIndicator={false}>
           <View style={styles.page}>
             <View style={styles.hero}>
@@ -125,9 +134,9 @@ export default function LoginScreen() {
 
             <View style={styles.formCard}>
               <View style={styles.tabs}>
-                <Pressable accessibilityRole="tab" accessibilityState={{ selected: true }} style={styles.activeTab}>
-                  <Text style={styles.activeTabText}>Đăng nhập</Text>
-                </Pressable>
+                <View style={styles.activeTab}>
+                  <Text accessibilityRole="header" style={styles.activeTabText}>Đăng nhập</Text>
+                </View>
                 <Pressable accessibilityRole="tab" onPress={() => router.push(returnTo === '/auth/invitation' ? { pathname: '/auth/register', params: { role: 'tenant', returnTo } } : '/auth/role')} style={styles.inactiveTab}>
                   <Text style={styles.inactiveTabText}>Đăng ký</Text>
                 </Pressable>
@@ -182,12 +191,12 @@ export default function LoginScreen() {
               {!!error && <Text accessibilityRole="alert" style={styles.errorText}>{error}</Text>}
 
               <Pressable accessibilityRole="button" disabled={submitting} onPress={handleLogin} style={({ pressed }) => [styles.loginButton, pressed && styles.buttonPressed, submitting && styles.buttonDisabled]}>
-                <Text style={styles.loginButtonText}>{submitting ? 'Đang đăng nhập…' : 'Đăng nhập'}</Text>
+                <Text style={styles.loginButtonText}>{submitting ? 'Đang đăng nhập…' : error ? 'Thử đăng nhập lại' : 'Đăng nhập'}</Text>
               </Pressable>
 
             </View>
-            {backendUrl && returnTo !== '/auth/invitation' && <PrimaryButton title="Tôi đã thuê phòng / Nhập mã mời" tone="ghost" onPress={() => router.push('/auth/invitation')} />}
-            <LandlordDirectory />
+            {marketplaceEnabled && <PrimaryButton title="Khám phá phòng trọ" tone="ghost" onPress={() => router.navigate('/find-room')} />}
+            <LandlordDirectory fromSignIn refreshVersion={directoryRefresh} onRefreshFinished={finishDirectoryRefresh} />
             <Text style={styles.footerText}>ThuêTrọ · Tìm nơi ở phù hợp với bạn</Text>
           </View>
         </ScrollView>

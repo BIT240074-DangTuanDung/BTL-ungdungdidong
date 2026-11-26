@@ -1,6 +1,9 @@
 import { adminRoutes } from "./routes/admin";
 import { tenancyRoutes } from "./routes/tenancies";
 import { marketplaceRoutes } from "./routes/marketplace";
+import { campaignRoutes } from "./routes/campaigns";
+import { referralRoutes } from "./routes/referrals";
+import { contractTermsRoutes } from "./routes/contract-terms";
 import { roomImageRoutes } from "./routes/room-images";
 import express from "express";
 import cors from "cors";
@@ -14,11 +17,23 @@ import { publicRoutes } from "./routes/public";
 import { communityRoutes } from "./routes/community";
 import { authenticate } from "./middlewares/auth";
 import { ApiError, errorHandler } from "./utils/errors";
+import { marketplaceEnabled } from './services/marketplace';
+import { campaignsEnabled, campaignBillingEnabled } from './services/campaigns';
+import { referralsEnabled, referralSettlementEnabled } from './services/referrals';
+import { termsEnabled, termsReadable } from './services/contract-terms';
+import { accountDeletionEnabled } from './services/account-deletion';
+import { requestReplayAvailable } from './services/request-replay';
+import { requestReplayRoutes } from './routes/request-replays';
+import { contractSigningRoutes } from './routes/contract-signing';
+import { contractSigningAvailable } from './services/contract-signing';
+import { tenancyReviewsAvailable } from './services/tenancy-reviews';
+import { tenancySigningAvailable, tenancySigningRoutes } from './routes/tenancy-signing';
+import { roomRentalBilling } from './services/room-rentals';
 export function createApp(
   db: PrismaClient,
-  options: { origins?: string[]; sessions?: SessionStore; mediaDirectory?: string } = {},
+  options: { origins?: string[]; sessions?: SessionStore; mediaDirectory?: string; release?: { environment: 'qa' | 'main'; build?: string } } = {},
 ) {
-  const apiRevision = "host-property-registration-v1";
+  const apiRevision = "api-only-v2";
   const app = express(),
     sessions = options.sessions ?? new Sessions();
   app.disable("x-powered-by");
@@ -60,10 +75,34 @@ export function createApp(
     res.setHeader("Cache-Control", "no-store");
     next();
   });
+  if (roomRentalBilling()) {
+    app.get('/api/contracts', authenticate(db, sessions), (_req, res) => { res.json({ data: [] }); });
+    app.use(/^\/api\/(?:v1\/)?(?:contracts|tenancy-signing|rental-requests)(?:\/|$)/i, (_req, _res, next) =>
+      next(new ApiError(410, 'CONTRACTS_RETIRED', 'Chức năng này đã được thay bằng hồ sơ thuê phòng.')));
+  }
   app.get("/api/health", async (_req, res) => {
     try {
       await db.$queryRaw`SELECT 1`;
-      res.json({ data: { status: "ok", database: "connected", apiRevision } });
+      if (roomRentalBilling()) await db.roomRental.findFirst({ select: { id: true } });
+      const [requestReplay, contractSigning, tenancyReviews, tenancySigning] = await Promise.all([
+        requestReplayAvailable(db), !roomRentalBilling() && contractSigningAvailable(db), tenancyReviewsAvailable(db), !roomRentalBilling() && tenancySigningAvailable(db),
+      ]);
+      res.json({ data: { status: "ok", database: "connected", apiRevision, ...options.release, features: {
+        marketplace: marketplaceEnabled(),
+        campaigns: campaignsEnabled(), campaignBilling: campaignBillingEnabled(), promotionEngine: campaignsEnabled(),
+        campaignSaveForReview: campaignsEnabled() && requestReplay,
+        residentAdvertisementContacts: campaignsEnabled(),
+        referralPrograms: referralsEnabled(), referralSettlement: referralsEnabled() && referralSettlementEnabled(),
+        roomRentalBilling: roomRentalBilling(),
+        contractTermsRead: !roomRentalBilling() && termsReadable(), contractTermsWrite: !roomRentalBilling() && termsEnabled(),
+        roommateInvitations: true,
+        invoiceRetrySafe: true,
+        ...(tenancyReviews && { tenancyReviews: true }),
+        ...(tenancySigning && { tenancySigning: true }),
+        accountDeletion: accountDeletionEnabled(),
+        ...(requestReplay && { requestReplay: true }),
+        ...(contractSigning && { contractSigning: true }),
+      } } });
     } catch {
       res
         .status(503)
@@ -76,7 +115,13 @@ export function createApp(
     }
   });
   app.use("/api/auth", authRoutes(db, sessions));
+  app.use("/api/v1/request-replays", authenticate(db, sessions), requestReplayRoutes(db));
   app.use("/api/v1/tenancies", authenticate(db, sessions), tenancyRoutes(db));
+  app.use("/api/v1/tenancy-signing", authenticate(db, sessions), tenancySigningRoutes(db));
+  app.use("/api/v1", campaignRoutes(db, sessions));
+  app.use("/api/v1", referralRoutes(db, sessions));
+  app.use("/api/v1/contracts", contractSigningRoutes(db, sessions));
+  app.use("/api/v1/contracts", authenticate(db, sessions), contractTermsRoutes(db));
   app.use("/api/v1", marketplaceRoutes(db, sessions));
   app.use("/api/public", publicRoutes(db));
   app.use("/api/admin", authenticate(db, sessions), adminRoutes(db));

@@ -79,8 +79,8 @@ export function StatusBadge({
           paid: success,
           overdue: danger,
         };
-  const color = map[status as keyof typeof map];
-  const label = kind === 'room' ? ROOM_STATUS_LABEL[status as RoomStatus] : INVOICE_STATUS_LABEL[status as InvoiceStatus];
+  const color = map[status as keyof typeof map] ?? muted;
+  const label = (kind === 'room' ? ROOM_STATUS_LABEL[status as RoomStatus] : INVOICE_STATUS_LABEL[status as InvoiceStatus]) ?? 'Chưa rõ trạng thái';
   return (
     <View style={[styles.badge, { backgroundColor: color + '22' }]}>
       <Text style={[styles.badgeText, { color }]}>{label}</Text>

@@ -1,7 +1,7 @@
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler } from "express";
 import type { PrismaClient, User } from "@prisma/client";
 import { ApiError } from "../utils/errors";
-import type { SessionStore } from "../services/sessions";
+import { hashSecret, type SessionStore } from "../services/sessions";
 export type Actor = Pick<User, "id" | "role" | "tenantId">;
 declare module "express-serve-static-core" {
   interface Locals {
@@ -9,24 +9,24 @@ declare module "express-serve-static-core" {
     token: string;
   }
 }
+export function bearerToken(req: Request) {
+  return /^Bearer ([A-Za-z0-9_.-]{43,4096})$/.exec(req.headers.authorization ?? "")?.[1];
+}
 export function authenticate(
   db: PrismaClient,
   sessions: SessionStore,
 ): RequestHandler {
   return async (req, res, next) => {
-    const match = /^Bearer ([A-Za-z0-9_.-]{43,4096})$/.exec(
-      req.headers.authorization ?? "",
-    );
-    const session = match && await sessions.read(match[1]);
-    const userId = session?.userId;
-    if (!userId)
+    const token = bearerToken(req);
+    const session = token && await sessions.read(token);
+    if (!token || !session)
       throw new ApiError(401, "UNAUTHORIZED", "Invalid or expired session.");
     const user = await db.user.findUnique({
-      where: { id: userId },
+      where: { id: session.userId },
       select: { id: true, role: true, tenantId: true, passwordHash: true, disabled: true },
     });
     if (!user || user.disabled) throw new ApiError(401, "UNAUTHORIZED", "Invalid session.");
-    if (!(await sessions.matchesCredential(match![1], user.passwordHash ?? "")))
+    if (session.credentialVersion !== hashSecret(user.passwordHash ?? ""))
       throw new ApiError(
         401,
         "UNAUTHORIZED",
@@ -37,7 +37,7 @@ export function authenticate(
       role: user.role,
       tenantId: user.tenantId,
     };
-    res.locals.token = match![1];
+    res.locals.token = token;
     next();
   };
 }

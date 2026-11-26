@@ -1,6 +1,4 @@
-// Explicit integration run: npx tsx tests/room-images.integration.ts
-import { config } from 'dotenv';
-config({path:'.env.test',override:true});
+// Explicit integration run with TEST_DATABASE_URL: tsx tests/room-images.integration.ts
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, unlink, rmdir } from 'node:fs/promises';
@@ -10,29 +8,21 @@ import sharp from 'sharp';
 import { PrismaClient } from '@prisma/client';
 import { createApp } from '../src/app';
 import { Sessions } from '../src/services/sessions';
-const db=new PrismaClient();
-async function cleanupImageFixtures(){
- const users=await db.user.findMany({where:{username:{startsWith:'image_test_'},fullName:'Image integration'},select:{id:true}});
- const ownerIds=users.map(user=>user.id);
- if(!ownerIds.length)return;
- const properties=await db.property.findMany({where:{ownerId:{in:ownerIds}},select:{id:true}});
- const propertyIds=properties.map(property=>property.id);
- const rooms=await db.room.findMany({where:{propertyId:{in:propertyIds}},select:{id:true}});
- const roomIds=rooms.map(room=>room.id);
- if(roomIds.length){
-  await db.roomImage.deleteMany({where:{roomId:{in:roomIds}}});
-  await db.roomAmenity.deleteMany({where:{roomId:{in:roomIds}}});
-  await db.mediaAsset.deleteMany({where:{roomId:{in:roomIds}}});
-  await db.room.deleteMany({where:{id:{in:roomIds}}});
- }
- await db.property.deleteMany({where:{id:{in:propertyIds}}});
- await db.landlordProfile.deleteMany({where:{userId:{in:ownerIds}}});
- await db.user.deleteMany({where:{id:{in:ownerIds}}});
-}
+const target = new URL(process.env.TEST_DATABASE_URL ?? '');
+assert.equal(target.protocol, 'postgresql:');
+assert.equal(target.host, '127.0.0.1:55432');
+assert.equal(target.pathname, '/trohome_test');
+assert.equal(target.searchParams.get('schema'), 'public');
+assert.notEqual(process.env.NODE_ENV, 'production');
+target.search = '?schema=public';
+target.hash = '';
+const db = new PrismaClient({ datasourceUrl: target.href });
 async function main(){
- const target=new URL(process.env.DATABASE_URL??'');
- assert.ok(['localhost','127.0.0.1'].includes(target.hostname)&&target.pathname==='/trohome_test'&&process.env.NODE_ENV!=='production','Integration test requires isolated local trohome_test outside production');
- await cleanupImageFixtures();
+ const [identity] = await db.$queryRaw<{name:string;schema:string;port:number;cluster:string}[]>`
+   SELECT current_database() AS name, current_schema() AS schema, inet_server_port() AS port,
+     system_identifier::text AS cluster FROM pg_control_system()
+ `;
+ assert.deepEqual(identity, { name: 'trohome_test', schema: 'public', port: 55432, cluster: '7710207452490482384' });
  const ownerId=randomUUID(),otherId=randomUUID(),propertyId=randomUUID(),roomId=randomUUID();
  const directory=await mkdtemp(path.join(process.cwd(),'image-integration-'));
  const before={users:await db.user.count(),rooms:await db.room.count(),properties:await db.property.count()};

@@ -8,6 +8,7 @@ import { Text } from './Themed';
 import { Card, PrimaryButton } from './ui';
 import { list, request } from '@/lib/backend';
 import { useRental } from '@/context/RentalContext';
+import { useSaveAction } from '@/hooks/useSaveAction';
 
 type DepartureRequest = {
   id: string; roomId: string; requesterTenant: { fullName: string };
@@ -19,9 +20,9 @@ export function DepartureRequestsInbox() {
   const { refresh } = useRental();
   const [rows, setRows] = useState<DepartureRequest[]>([]);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const { saving: busy, save } = useSaveAction(setError);
   const reload = useCallback(async () => {
     setError('');
     try { setRows(await list<DepartureRequest>('/v1/tenancies/departure-requests')); }
@@ -30,15 +31,14 @@ export function DepartureRequestsInbox() {
   }, []);
   useFocusEffect(useCallback(() => { void reload(); }, [reload]));
 
-  async function decide(item: DepartureRequest, status: 'accepted' | 'rejected') {
-    setBusy(true); setError(''); setMessage('');
-    try {
+  function decide(item: DepartureRequest, status: 'accepted' | 'rejected') {
+    return save(async () => {
+      setError(''); setMessage('');
       await request(`/v1/tenancies/departure-requests/${item.id}`, 'PATCH', { status, decisionNote: '' });
       setRows(previous => previous.filter(row => row.id !== item.id));
-      if (status === 'accepted') await refresh();
       setMessage(status === 'accepted' ? `${item.departingTenant.fullName} đã được gỡ khỏi phòng ${item.room.code}.` : 'Đã từ chối yêu cầu chuyển đi.');
-    } catch (e) { setError(e instanceof Error ? e.message : 'Chưa xử lý được yêu cầu.'); }
-    finally { setBusy(false); }
+      if (status === 'accepted') await refresh().catch(() => setError('Đã lưu quyết định. Hãy tải lại để cập nhật thông tin phòng.'));
+    });
   }
 
   return <View style={{ gap: 10, marginBottom: 18 }}>
@@ -52,10 +52,10 @@ export function DepartureRequestsInbox() {
       <Text>Yêu cầu từ: {item.requesterTenant.fullName}</Text>
       {item.reason ? <Text>Ghi chú: {item.reason}</Text> : null}
       <View style={{ gap: 8 }}>
-        <PrimaryButton title="Xác nhận đã chuyển đi, gỡ khỏi phòng" disabled={busy} onPress={() => void decide(item, 'accepted')} />
+        <PrimaryButton title={busy ? 'Đang xử lý…' : 'Xác nhận đã chuyển đi, gỡ khỏi phòng'} disabled={busy} onPress={() => void decide(item, 'accepted')} />
         <PrimaryButton title="Từ chối" tone="ghost" disabled={busy} onPress={() => void decide(item, 'rejected')} />
       </View>
     </Card>)}
-    {!loading && <PrimaryButton title="Tải lại yêu cầu" tone="ghost" onPress={() => { setLoading(true); void reload(); }} />}
+    {!loading && <PrimaryButton title="Tải lại yêu cầu" tone="ghost" disabled={busy} onPress={() => { setLoading(true); void reload(); }} />}
   </View>;
 }

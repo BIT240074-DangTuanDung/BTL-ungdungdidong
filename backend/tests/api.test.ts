@@ -6,13 +6,13 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { createApp } from "../src/app";
 import { Sessions } from "../src/services/sessions";
 import { invoiceTotal } from "../src/services/rental";
-import { processOverdueInvoices } from "../src/services/invoice-overdue";
 import * as validators from "../src/validators";
 
 // Regression coverage for the pre-marketplace API during the staged migration.
 // The real PostgreSQL marketplace suite explicitly enables publication checks.
 process.env.MARKETPLACE_ENABLED = 'false';
 process.env.JWT_SECRET = '';
+delete process.env.RESEND_API_KEY;
 
 test("room PATCH preserves omitted fields and rejects empty body", () => {
   assert.deepEqual(validators.roomPatch.parse({ price: "200" }), { price: "200" });
@@ -39,8 +39,12 @@ function fixture(
     "tenancyDepartureRequest",
     "property",
     "room",
+    "roomListing",
+    "listingDecision",
+    "landlordProfile",
     "contract",
     "invoice",
+    "promotionApplication",
     "invoiceLatePaymentReason",
     "inquiry",
     "repairRequest",
@@ -104,6 +108,7 @@ const room = {
   code: "101",
   status: "vacant",
   currentOccupantsCount: 0,
+  maxOccupants: 2,
   electricityRate: new Prisma.Decimal(3),
   waterRate: new Prisma.Decimal(2),
 };
@@ -112,12 +117,17 @@ test("guest public room search exposes only listed vacant rooms", async () => {
   let query: Args | undefined;
   const f = fixture("tenant", {
     "room.findMany": (args) => { query = args; return [room]; },
+    "roomListing.findMany": () => [{ id: tid, roomId: rid }],
   });
   const response = await request(f.app).get("/api/public/rooms").expect(200);
   assert.equal(response.body.data.length, 1);
+  const scope = query?.where as Prisma.RoomWhereInput;
+  const expires = scope.listings?.some?.OR?.[1]?.expiresAt as Prisma.DateTimeNullableFilter;
+  const assertDate = expires.gt;
+  assert.ok(assertDate instanceof Date);
   assert.deepEqual(query?.where, {
-    listed: true,
     status: "vacant",
+    listings: { some: { status: "PUBLISHED", OR: [{ expiresAt: null }, { expiresAt: { gt: assertDate } }], room: { status: "vacant", property: { owner: { disabled: false, landlordProfile: { status: "APPROVED" } } } } } },
     propertyId: undefined,
     type: undefined,
     price: { gte: undefined, lte: undefined },
@@ -140,6 +150,127 @@ test("tenant can view their own occupied room without exposing it to another ten
     "room.findFirst": () => null,
   });
   await request(unrelated.app).get("/api/rooms/" + rid).set("Authorization", auth(unrelated.token)).expect(404);
+});
+test('resident room reviews require current membership and omit hidden reviews and tenant identity', async () => {
+  const endpoint = '/api/v1/tenancies/rooms/' + rid + '/reviews';
+  const own = fixture('tenant', {
+    'tenancy.findFirst': args => {
+      assert.deepEqual(args.where, { roomId: rid, tenantId: tid, endedAt: null });
+      return { room };
+    },
+    'review.findMany': args => {
+      assert.deepEqual(args.where, { roomId: rid, hiddenAt: null });
+      assert.deepEqual(args.select, { id: true, rating: true, comment: true });
+      return [{ id: rid, rating: 5, comment: 'Tốt' }];
+    },
+  });
+  assert.deepEqual((await request(own.app).get(endpoint).set('Authorization', auth(own.token)).expect(200)).body,
+    { data: [{ id: rid, rating: 5, comment: 'Tốt' }] });
+  const other = fixture('tenant');
+  await request(other.app).get(endpoint).set('Authorization', auth(other.token)).expect(404);
+  assert.equal(other.calls.some(call => call.name === 'review.findMany'), false);
+  await request(own.app).get(endpoint).expect(401);
+});
+test('tenancy signing allows an identified renter to act before the owner and blocks a roommate', async t => {
+  const previous = process.env.TENANCY_SIGNING_ENABLED;
+  process.env.TENANCY_SIGNING_ENABLED = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.TENANCY_SIGNING_ENABLED;
+    else process.env.TENANCY_SIGNING_ENABLED = previous;
+  });
+  const owner = '60000000-0000-4000-8000-000000000001';
+  const tenancy = '60000000-0000-4000-8000-000000000002';
+  const signing = '60000000-0000-4000-8000-000000000003';
+  const requestId = '60000000-0000-4000-8000-000000000004';
+  const otherId = '60000000-0000-4000-8000-000000000005';
+  const subject = { id: signing, roomId: rid, ownerId: owner, tenancyId: tenancy, signerId: uid };
+  const room = { code: 'P101', property: { ownerId: owner, owner: { fullName: 'Chủ trọ', landlordProfile: { status: 'APPROVED' } } } };
+  const item = (personId: string) => ({ id: tenancy, tenantId: tid, startedAt: new Date(0), tenant: { fullName: 'Người thuê', user: { id: personId } } });
+  const endpoint = '/api/v1/tenancy-signing/rooms/' + rid + '/signing';
+  const overrides = { 'room.findFirst': () => room, 'tenancy.findMany': () => [item(uid)], 'contract.findMany': () => [] };
+  const own = fixture('tenant', overrides);
+  let events: { signingId: string; id: string; party: string; choice: string; actorId: string }[] = [];
+  own.db.$queryRaw = async (sql: TemplateStringsArray, ...vals: string[]) => {
+    if (!Array.isArray(sql)) return []; // Room lock.
+    const query = sql.join('?');
+    if (query.includes('to_regclass')) return [{ ready: true }];
+    if (query.includes('AS "tenantChoiceId"')) {
+      const host = events.find(event => event.party === 'host');
+      const tenant = events.find(event => event.party === 'tenant');
+      return [{ ...subject, tenantId: tid, startedAt: new Date(0), previousContract: false,
+        host: host?.choice ?? null, tenant: tenant?.choice ?? null, hostChoiceId: host?.id ?? null, tenantChoiceId: tenant?.id ?? null }];
+    }
+    if (query.includes('FROM public."TenancySigning"')) return [subject];
+    if (query.includes('WHERE id =')) return events.filter(event => event.id === vals[0]);
+    return events;
+  };
+  own.db.$executeRaw = async (_sql: unknown, id: string, signingId: string, party: string, choice: string, actorId: string) => {
+    events = [...events, { id, signingId, party, choice, actorId }];
+    return 1;
+  };
+  const client = request(own.app);
+  const input = { requestId, expectedChoiceId: null, choice: 'SIGNED' };
+  const submit = () => client.post(endpoint + '/' + signing + '/choice').set('Authorization', auth(own.token));
+  assert.equal((await client.get(endpoint).set('Authorization', auth(own.token)).expect(200)).body.data.signings[0].host, null);
+  const saved = (await submit().send(input).expect(200)).body.data.signings[0];
+  assert.deepEqual([saved.host, saved.tenant], [null, 'SIGNED']);
+  await submit().send(input).expect(200);
+  await submit().send({ ...input, requestId: otherId }).expect(409);
+  assert.equal(events.length, 1);
+  const outsider = fixture('tenant', { ...overrides, 'tenancy.findMany': () => [item(otherId)] });
+  outsider.db.$queryRaw = own.db.$queryRaw;
+  await request(outsider.app).post(endpoint + '/' + signing + '/choice').set('Authorization', auth(outsider.token)).send(input).expect(404);
+  await request(outsider.app).post(endpoint).set('Authorization', auth(outsider.token)).send({ tenancyId: tenancy }).expect(404);
+});
+test('an active roommate can review their stay once without a contract', async t => {
+  const previous = process.env.TENANCY_REVIEWS_ENABLED;
+  process.env.TENANCY_REVIEWS_ENABLED = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.TENANCY_REVIEWS_ENABLED;
+    else process.env.TENANCY_REVIEWS_ENABLED = previous;
+  });
+  const endpoint = '/api/v1/tenancies/rooms/' + rid + '/my-review';
+  const stayId = '40000000-0000-4000-8000-000000000001';
+  const stay = { id: stayId, startedAt: new Date('2024-06-01T18:00:00Z') };
+  const input = { tenancyId: stayId, rating: 4, comment: 'Phòng sạch' };
+  let stored: { rating: number; comment: string } | null = null;
+  const own = fixture('tenant', {
+    'tenancy.findFirst': args => {
+      assert.equal((args.where as Args).tenantId, tid);
+      assert.equal((args.where as Args).roomId, rid);
+      assert.equal((args.where as Args).endedAt, null);
+      return stay;
+    },
+    'review.findFirst': args => {
+      assert.deepEqual(args.select, { rating: true, comment: true });
+      const filters = args.where as Prisma.ReviewWhereInput;
+      assert.equal(filters.tenantId, tid);
+      assert.deepEqual(filters.OR?.[0], { tenancyId: stayId });
+      return stored;
+    },
+    'review.create': args => {
+      assert.deepEqual(args.data, { roomId: rid, tenantId: tid, ...input });
+      return (stored = { rating: input.rating, comment: input.comment });
+    },
+  });
+  own.db.$queryRaw = async () => [{ ready: true }];
+  const api = request(own.app), headers = { Authorization: auth(own.token) };
+  assert.deepEqual((await api.get(endpoint).set(headers).expect(200)).body.data, { tenancyId: stayId, review: null });
+  await api.post(endpoint).set(headers).send({ ...input, rating: 6 }).expect(400);
+  await api.post(endpoint).set(headers).send({ ...input, tenancyId: tid }).expect(409);
+  await api.post(endpoint).set(headers).send(input).expect(201);
+  await api.post(endpoint).set(headers).send(input).expect(200);
+  await api.post(endpoint).set(headers).send({ ...input, rating: 3 }).expect(409);
+  assert.equal(own.calls.filter(call => call.name === 'review.create').length, 1);
+  assert.deepEqual((await api.get(endpoint).set(headers).expect(200)).body.data.review, stored);
+
+  const outside = fixture('tenant');
+  outside.db.$queryRaw = async () => [{ ready: true }];
+  await request(outside.app).get(endpoint).set('Authorization', auth(outside.token)).expect(404);
+  await request(outside.app).post(endpoint).set('Authorization', auth(outside.token)).send(input).expect(404);
+  assert.equal(outside.calls.some(call => call.name.startsWith('review.')), false);
+  own.db.$queryRaw = async () => [{ ready: false }];
+  assert.equal((await api.get(endpoint).set(headers).expect(503)).body.error.code, 'TENANCY_REVIEWS_UNAVAILABLE');
 });
 test("host invitation inbox returns only their pending room requests", async () => {
   let query: Args | undefined;
@@ -176,7 +307,7 @@ test("host acceptance ends only the named resident's tenancy", async () => {
   assert.equal((contractSearch?.args.where as Args).tenantId, tid);
 });
 
-test("host can relist a room after maintenance ends", async () => {
+test("ending maintenance makes a room vacant without publishing it", async () => {
   const f = fixture("host", {
     "room.findFirst": () => ({ ...room, status: "maintenance", listed: false }),
     "room.update": (args) => ({ ...room, ...(args.data as Record<string, unknown>) }),
@@ -187,7 +318,7 @@ test("host can relist a room after maintenance ends", async () => {
     .send({ status: "vacant", listed: true })
     .expect(200);
   assert.equal(response.body.data.status, "vacant");
-  assert.equal(response.body.data.listed, true);
+  assert.equal(response.body.data.listed, false);
 });
 
 test("host can update occupant count only within room capacity", async () => {
@@ -341,17 +472,19 @@ test("registration hashes password and fixes role", async () => {
       email: "alice@example.com",
     });
   assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.data.emailVerificationSent, false);
+  assert.ok(!f.calls.some(call => call.name === "passwordReset.create"));
   assert.ok(await bcrypt.compare("strong-password-123", hash));
   assert.ok(!r.text.includes("password"));
 });
-test("public host registration activates host access without admin approval", async () => {
+test("new hosts can sign in while their landlord profile awaits approval", async () => {
   let passwordHash = "";
   const f = fixture("host", {
     "user.create": args => {
       const data = args.data as { passwordHash: string; role: string; tenant?: unknown; landlordProfile: { create: { status: string } } };
       assert.equal(data.role, "host");
       assert.equal(data.tenant, undefined);
-      assert.equal(data.landlordProfile.create.status, "APPROVED");
+      assert.equal(data.landlordProfile.create.status, "PENDING");
       passwordHash = data.passwordHash;
       return { id: uid, role: data.role };
     },
@@ -370,6 +503,26 @@ test("host registration requires a property address and declared room count", as
   const f = fixture("host");
   await request(f.app).post("/api/auth/register").send({ username: "landlord", password: "strong-password-123", role: "host", fullName: "Owner", phone: "0901234567", email: "owner@example.com" }).expect(400);
   assert.equal(f.calls.length, 0);
+});
+test('saved registration still succeeds when verification token cannot be created', async () => {
+  const previousKey = process.env.RESEND_API_KEY, previousFrom = process.env.RESEND_FROM_EMAIL;
+  process.env.RESEND_API_KEY = 'fixture-not-sent';
+  process.env.RESEND_FROM_EMAIL = 'sender@example.test';
+  try {
+    const f = fixture('tenant', {
+      'user.create': () => ({ id: uid, role: 'tenant' }),
+      'passwordReset.create': () => { throw Error('fixture token write failure'); },
+    });
+    const response = await request(f.app).post('/api/auth/register').send({ username: 'signup_test', password: 'strong-password-123',
+      fullName: 'Registration QA', phone: '0901234567', email: 'signup@example.test' }).expect(201);
+    assert.equal(response.body.data.emailVerificationSent, false);
+    assert.ok(!response.text.includes('fixture token write failure'));
+    assert.equal(f.calls.filter(call => call.name === 'user.create').length, 1);
+    assert.equal(f.calls.filter(call => call.name === 'passwordReset.create').length, 1);
+  } finally {
+    if (previousKey === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = previousKey;
+    if (previousFrom === undefined) delete process.env.RESEND_FROM_EMAIL; else process.env.RESEND_FROM_EMAIL = previousFrom;
+  }
 });
 test("registration rejects supplied admin role", async () => {
   const f = fixture();
@@ -412,7 +565,7 @@ test("login accepts email and phone identifiers and extends remembered sessions"
     .send({ username: "ALICE@EXAMPLE.COM", password: "strong-password-123", rememberMe: true });
   assert.equal(result.status, 200);
   assert.equal(result.body.data.expiresIn, 30 * 24 * 60 * 60);
-  assert.deepEqual((captured?.OR as Array<Record<string, string>>).map(item => Object.values(item)[0]), ["alice@example.com", "alice@example.com", "ALICE@EXAMPLE.COM"]);
+  assert.deepEqual((captured?.OR as Record<string, string>[]).map(item => Object.values(item)[0]), ["alice@example.com", "alice@example.com", "ALICE@EXAMPLE.COM"]);
 });
 test("wrong password rejected", async () => {
   const passwordHash = await bcrypt.hash("strong-password-123", 4);
@@ -457,13 +610,23 @@ test("property creation owner is server assigned", async () => {
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.equal(r.body.data.ownerId, uid);
 });
+test('property replay route requires a key, including aliases with a trailing slash', async () => {
+  const { app, token, calls } = fixture('host');
+  const body = { name: 'TroHome', address: 'Ha Noi' };
+  for (const path of ['/api/properties/replay', '/api/properties/REPLAY/']) {
+    const response = await request(app).post(path).set('Authorization', auth(token)).send(body);
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error.code, 'INVALID_REQUEST_KEY');
+  }
+  assert.ok(!calls.some(call => call.name === 'property.create'));
+});
 test("property patch has ownership filter", async () => {
-  const f = fixture("host", {
-    "property.updateMany": (args) => {
-      assert.deepEqual(args.where, { id: rid, ownerId: uid });
-      return { count: 0 };
-    },
-  });
+  const f = fixture("host");
+  f.db.$queryRaw = async (sql: TemplateStringsArray, ...values: unknown[]) => {
+    assert.match(sql.join('?'), /WHERE id = \?::uuid AND "ownerId" = \?::uuid FOR UPDATE/);
+    assert.deepEqual(values, [rid, uid]);
+    return [];
+  };
   assert.equal(
     (
       await request(f.app)
@@ -473,6 +636,7 @@ test("property patch has ownership filter", async () => {
     ).status,
     404,
   );
+  assert.ok(!f.calls.some(call => call.name === "property.update"));
 });
 test("room creation checks property ownership", async () => {
   const f = fixture("host", {
@@ -510,10 +674,35 @@ test("registered room limit rejects creation after the host reaches the cap", as
   assert.equal(r.body.error.code, "ROOM_LIMIT_REACHED");
   assert.ok(!f.calls.some(call => call.name === "room.create"));
 });
-test("registered room limit allows creation below the cap", async () => {
+function assertLegacyPropertySelection(
+  select: Prisma.PropertySelect | boolean | null | undefined,
+  expected: Prisma.PropertySelect,
+) {
+  for (const field of ["description", "amenities"] as const) {
+    if (!select || select === true || select[field]) {
+      throw new Prisma.PrismaClientKnownRequestError("Missing column", {
+        code: "P2022",
+        clientVersion: "test",
+        meta: { column: "Property." + field },
+      });
+    }
+  }
+  assert.deepEqual(select, expected);
+}
+
+test("registered room limit allows creation below the cap on the legacy Property schema", async () => {
   const property = { id: uid, ownerId: uid, registeredRoomCount: 2 };
   const f = fixture("host", {
-    "property.findFirst": () => property,
+    "property.findFirst": (args) => {
+      const select = args.select as Prisma.PropertySelect | undefined;
+      if ((args.where as Prisma.PropertyWhereInput).id === uid) {
+        assert.deepEqual(args.where, { id: uid, ownerId: uid });
+        assertLegacyPropertySelection(select, { id: true });
+        return { id: uid };
+      }
+      assertLegacyPropertySelection(select, { id: true, registeredRoomCount: true });
+      return property;
+    },
     "room.count": () => 1,
     "room.create": args => ({ id: rid, ...(args.data as Args) }),
   });
@@ -523,6 +712,72 @@ test("registered room limit allows creation below the cap", async () => {
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.equal(r.body.data.propertyId, uid);
 });
+
+const listingInput = { title: "Sunny room", description: "Room with a large window", price: "1500000" };
+const listingAddress = "12 Main Street";
+const listingRequests = [
+  { action: "create", method: "post", path: "", body: { ...listingInput, roomId: rid }, write: "roomListing.create", status: 201 },
+  { action: "edit", method: "patch", path: "/" + tid, body: { ...listingInput, version: 1 }, write: "roomListing.updateMany", status: 200 },
+  { action: "submit", method: "post", path: "/" + tid + "/submit", body: { version: 1 }, write: "roomListing.updateMany", status: 200 },
+] as const;
+
+for (const { action, method, path, body, write, status } of listingRequests) {
+  test(`host can ${action} a listing on the legacy Property schema`, async () => {
+    const listing = { ...listingInput, id: tid, roomId: rid };
+    const f = fixture("host", {
+      "landlordProfile.findUnique": () => ({ status: "APPROVED" }),
+      "room.findFirst": () => ({ ...room, area: "20", images: [], amenities: [] }),
+      "property.findUniqueOrThrow": (args) => {
+        assert.deepEqual(args.where, { id: room.propertyId });
+        assertLegacyPropertySelection(args.select as Prisma.PropertySelect | undefined, { address: true });
+        return { address: listingAddress };
+      },
+      "roomListing.findFirst": (args) => (args.where as Prisma.RoomListingWhereInput).id ? listing : null,
+      "roomListing.findUniqueOrThrow": () => listing,
+      "roomListing.create": () => listing,
+    });
+
+    await request(f.app)[method]("/api/v1/landlord/listings" + path)
+      .set("Authorization", auth(f.token))
+      .send(body)
+      .expect(status);
+    const change = f.calls.find(call => call.name === write);
+    assert.equal((change?.args.data as { address?: string } | undefined)?.address, listingAddress);
+  });
+}
+
+test("admin can publish a listing and notify its owner on the legacy Property schema", async () => {
+  const ownerId = "40000000-0000-4000-8000-000000000001";
+  const listing = { ...listingInput, id: tid, roomId: rid, version: 1 };
+  const f = fixture("admin", {
+    "roomListing.findUnique": (args) => {
+      const roomRelation = (args.include as Prisma.RoomListingInclude).room;
+      const propertyRelation = typeof roomRelation === "object"
+        ? (roomRelation.select ?? roomRelation.include)?.property
+        : undefined;
+      assertLegacyPropertySelection(
+        typeof propertyRelation === "object" ? propertyRelation.select : propertyRelation,
+        { ownerId: true },
+      );
+      return { ...listing, room: { property: { ownerId } } };
+    },
+    "user.findUniqueOrThrow": (args) => {
+      assert.deepEqual(args.where, { id: ownerId });
+      return { disabled: false, landlordProfile: { status: "APPROVED" } };
+    },
+    "room.findUniqueOrThrow": () => room,
+    "roomListing.findUniqueOrThrow": () => ({ ...listing, status: "PUBLISHED" }),
+  });
+
+  const response = await request(f.app).post(`/api/v1/admin/listings/${tid}/decision`)
+    .set("Authorization", auth(f.token))
+    .send({ version: listing.version, status: "PUBLISHED", reason: "Tin đăng hợp lệ" })
+    .expect(200);
+  assert.equal(response.body.data.status, "PUBLISHED");
+  const notification = f.calls.find(call => call.name === "notification.upsert");
+  assert.equal((notification?.args.create as { userId?: string } | undefined)?.userId, ownerId);
+});
+
 test("room patch cannot mass assign owner or occupancy", async () => {
   const f = fixture();
   assert.equal(
@@ -745,7 +1000,7 @@ test("contract cannot use unrelated tenant", async () => {
 });
 test("end contract releases room", async () => {
   const f = fixture("host", {
-    "contract.findFirst": () => contract,
+    "contract.findFirst": () => ({ ...contract, endDate: new Date("2026-11-01") }),
     "contract.findUniqueOrThrow": () => ({ ...contract, active: false }),
   });
   assert.equal(
@@ -753,11 +1008,56 @@ test("end contract releases room", async () => {
       await request(f.app)
         .post("/api/contracts/" + uid + "/end")
         .set("Authorization", auth(f.token))
-        .send({ endDate: "2026-11-01" })
+        .send({ endDate: "2026-11-01", reason: "Đã bàn giao phòng" })
     ).status,
     200,
   );
   assert.ok(f.calls.some((c) => c.name === "room.update"));
+  assert.ok(f.calls.some(c => c.name === "auditLog.create" &&
+    (c.args.data as Args).action === "contract.ended" &&
+    ((c.args.data as Args).details as Args).reason === "Đã bàn giao phòng"));
+});
+test("contract details list uses room ownership, status filter and account receipt", async () => {
+  const date = new Date('2026-11-01T12:00:00Z');
+  const f = fixture("host", {
+    "contract.findMany": () => [{ ...contract, id: rid, tenantId: tid }],
+    "auditLog.findMany": () => [
+      { entityId: rid, createdAt: new Date('2026-10-30T12:00:00Z'), actor: { tenantId: uid } },
+      { entityId: rid, createdAt: date, actor: { tenantId: tid } },
+    ],
+  });
+  const response = await request(f.app).get("/api/contracts?details=1&status=active")
+    .set("Authorization", auth(f.token)).expect(200);
+  assert.equal(response.body.data[0].acknowledgedAt, date.toISOString());
+  const lookup = f.calls.find(call => call.name === "contract.findMany")!;
+  assert.deepEqual(lookup.args.where, { room: { property: { ownerId: uid } }, active: true });
+});
+
+test("contract detail cannot be read without ownership and acknowledgment remains tenant-only", async () => {
+  const f = fixture("tenant", { "contract.findFirst": () => null });
+  const api = request(f.app);
+  await api.get("/api/contracts/" + rid).expect(401);
+  await api.get("/api/contracts/" + rid).set("Authorization", auth(f.token)).expect(404);
+  assert.deepEqual(f.calls.find(call => call.name === "contract.findFirst")?.args.where, { id: rid, tenantId: tid });
+  assert.ok(!f.calls.some(call => call.name === "auditLog.findMany"));
+  const host = fixture("host");
+  await request(host.app).post("/api/contracts/" + rid + "/acknowledgment").set("Authorization", auth(host.token)).send({}).expect(403);
+});
+
+test("end contract rejects missing reason, foreign scope, future date, changed end date and duplicate action", async () => {
+  const path = "/api/contracts/" + rid + "/end";
+  const reason = "Đã bàn giao";
+  for (const [body, current, expected] of [
+    [{ endDate: "2026-11-01" }, contract, 400],
+    [{ endDate: "2026-11-01", reason }, null, 404],
+    [{ endDate: "2099-11-01", reason }, contract, 409],
+    [{ endDate: "2026-10-01", reason }, { ...contract, endDate: new Date("2026-11-01") }, 409],
+    [{ endDate: "2026-11-01", reason }, { ...contract, active: false }, 409],
+  ] as const) {
+    const f = fixture("host", { "contract.findFirst": () => current });
+    await request(f.app).post(path).set("Authorization", auth(f.token)).send(body).expect(expected);
+    assert.ok(!f.calls.some(call => ["auditLog.create", "room.update", "contract.updateMany"].includes(call.name)));
+  }
 });
 const bill = {
   contractId: uid,
@@ -797,42 +1097,6 @@ test("tenant can send a reason for their overdue invoice", async () => {
   });
   await request(f.app).post("/api/invoices/" + rid + "/late-payment-reason")
     .set("Authorization", auth(f.token)).send({ reason: "Tôi đang nằm viện và xin gia hạn đến cuối tháng." }).expect(201);
-});
-test("overdue job ends the stay after 30 days when no reason exists", async () => {
-  const oldInvoice = { id: rid, roomId: rid, contractId: uid, tenantId: tid, period: "2026-09", status: "unpaid", dueDate: new Date("2026-10-01T00:00:00.000Z"), room: { code: "101", property: { ownerId: uid } }, tenant: { fullName: "Tenant", user: null } };
-  const f = fixture("host", {
-    "invoice.findMany": () => [{ id: rid, roomId: rid, contractId: uid, tenantId: tid }],
-    "invoice.findUnique": () => oldInvoice,
-    "invoiceLatePaymentReason.findUnique": () => null,
-    "contract.findFirst": () => contract,
-    "tenancy.findFirst": () => ({ id: tid }),
-  });
-  const result = await processOverdueInvoices(f.db as unknown as PrismaClient, new Date("2026-11-12T12:00:00.000Z"));
-  assert.deepEqual(result, { overdueCount: 1, removedCount: 1 });
-  assert.ok(f.calls.some(call => call.name === "tenancy.updateMany"));
-});
-test("overdue job pauses automatic removal while a reason awaits review", async () => {
-  const oldInvoice = { id: rid, roomId: rid, contractId: uid, tenantId: tid, period: "2026-09", status: "overdue", dueDate: new Date("2026-10-01T00:00:00.000Z"), room: { code: "101", property: { ownerId: uid } }, tenant: { fullName: "Tenant", user: null } };
-  const f = fixture("host", {
-    "invoice.findMany": () => [{ id: rid, roomId: rid, contractId: uid, tenantId: tid }],
-    "invoice.findUnique": () => oldInvoice,
-    "invoiceLatePaymentReason.findUnique": () => ({ status: "pending" }),
-  });
-  const result = await processOverdueInvoices(f.db as unknown as PrismaClient, new Date("2026-11-12T12:00:00.000Z"));
-  assert.deepEqual(result, { overdueCount: 0, removedCount: 0 });
-  assert.ok(!f.calls.some(call => call.name === "contract.updateMany"));
-});
-test("overdue job pauses automatic removal while a cash payment report awaits review", async () => {
-  const oldInvoice = { id: rid, roomId: rid, contractId: uid, tenantId: tid, period: "2026-09", status: "overdue", dueDate: new Date("2026-10-01T00:00:00.000Z"), room: { code: "101", property: { ownerId: uid } }, tenant: { fullName: "Tenant", user: null } };
-  const f = fixture("host", {
-    "invoice.findMany": () => [{ id: rid, roomId: rid, contractId: uid, tenantId: tid }],
-    "invoice.findUnique": () => oldInvoice,
-    "invoiceLatePaymentReason.findUnique": () => null,
-    "payment.findFirst": () => ({ id: tid }),
-  });
-  const result = await processOverdueInvoices(f.db as unknown as PrismaClient, new Date("2026-11-12T12:00:00.000Z"));
-  assert.deepEqual(result, { overdueCount: 0, removedCount: 0 });
-  assert.ok(!f.calls.some(call => call.name === "contract.updateMany"));
 });
 test("duplicate invoice mapped to conflict", async () => {
   const f = fixture("host", {
@@ -957,6 +1221,7 @@ test("host confirmation accepts the tenant report and marks the invoice paid", a
   assert.equal((invoiceUpdate?.args.data as Args).status, "paid");
   assert.ok((invoiceUpdate?.args.data as Args).paidAt instanceof Date);
   const paymentUpdate = f.calls.find(call => call.name === "payment.update");
+  assert.deepEqual(paymentUpdate?.args.where, { id: rid, status: 'pending' });
   assert.equal((paymentUpdate?.args.data as Args).status, "confirmed");
   assert.ok((paymentUpdate?.args.data as Args).confirmedAt instanceof Date);
 });

@@ -1,10 +1,10 @@
+import { actionAlert } from '@/lib/action-feedback';
 import {
   router,
   useLocalSearchParams } from 'expo-router';
-import { useEffect,
+import { useEffect, useRef,
   useState } from 'react';
-import { Alert,
-  ScrollView,
+import { ScrollView,
   StyleSheet,
   } from 'react-native';
 
@@ -18,6 +18,7 @@ import { useRental } from '@/context/RentalContext';
 import { calcInvoiceTotal, formatDate, formatPeriod, formatVnd } from '@/lib/format';
 import { createId } from '@/lib/ids';
 import { backendUrl, request } from '@/lib/backend';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 
 type LatePaymentReason = { id: string; reason: string; status: 'pending' | 'accepted' | 'rejected'; decisionNote?: string | null; submittedAt: string };
 type PaymentReport = { id: string; amount: string | number; status: 'pending' | 'confirmed' | 'rejected'; note: string; createdAt: string };
@@ -25,6 +26,8 @@ type PaymentReport = { id: string; amount: string | number; status: 'pending' | 
 export default function InvoiceDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const store = useRental();
+  const reportLock = useRef(false);
+  const statusLock = useRef(false);
   const [saving, setSaving] = useState(false);
   const [paymentNote, setPaymentNote] = useState('');
   const [paymentKey, setPaymentKey] = useState(() => createId('payment'));
@@ -36,6 +39,7 @@ export default function InvoiceDetailScreen() {
   const [explanation, setExplanation] = useState<LatePaymentReason | null>(null);
   const [reasonBusy, setReasonBusy] = useState(false);
   const [reasonError, setReasonError] = useState('');
+  useUnsavedChanges(!!(paymentNote || lateReason || lateReasonDecisionNote), saving || reportBusy || reasonBusy);
   const invoice = store.invoices.find((item) => item.id === id);
   const muted = useThemeColor({}, 'muted');
 
@@ -64,7 +68,8 @@ export default function InvoiceDetailScreen() {
   if (!invoice || (store.userRole !== 'host' && invoice.tenantId !== store.currentTenantId)) {
     return (
       <View style={styles.container}>
-        <Text>Không tìm thấy hóa đơn.</Text>
+        <Text accessibilityRole={store.dataError ? 'alert' : undefined}>{store.dataLoading
+          ? 'Đang tải hóa đơn…' : store.dataError || 'Không tìm thấy hóa đơn.'}</Text>
       </View>
     );
   }
@@ -94,13 +99,14 @@ export default function InvoiceDetailScreen() {
     try {
       const updated = await request<LatePaymentReason>(`/invoices/${invoice!.id}/late-payment-reason`, 'PATCH', { status, decisionNote: lateReasonDecisionNote.trim() });
       setExplanation(updated);
-      if (status === 'accepted') Alert.alert('Đã chấp nhận', 'Lưu trú sẽ không tự động kết thúc vì hóa đơn này.');
+      if (status === 'accepted') actionAlert('Đã chấp nhận', 'Đã ghi nhận quyết định chấp nhận giải trình.');
     } catch (error) { setReasonError(error instanceof Error ? error.message : 'Chưa lưu được quyết định.'); }
     finally { setReasonBusy(false); }
   }
 
   async function reportCashPayment() {
-    if (reportBusy) return;
+    if (reportLock.current || reportBusy) return;
+    reportLock.current = true;
     setReportBusy(true); setReportError('');
     try {
       const created = await request<PaymentReport>(`/invoices/${invoice!.id}/payment-report`, 'POST', {
@@ -121,7 +127,7 @@ export default function InvoiceDetailScreen() {
       } catch { /* Preserve the original send error when the status cannot be refreshed. */ }
       setReportError(message);
     }
-    finally { setReportBusy(false); }
+    finally { reportLock.current = false; setReportBusy(false); }
   }
 
   async function refreshPaymentReport() {
@@ -136,20 +142,22 @@ export default function InvoiceDetailScreen() {
   }
 
   const updateStatus = async (status: 'paid' | 'overdue') => {
-    if (saving) return;
+    if (statusLock.current) return;
+    statusLock.current = true;
     setSaving(true);
     try {
       await store.setInvoiceStatus(invoice.id, status, status === 'paid' ? { method: 'cash', idempotencyKey: paymentKey, note: paymentNote } : undefined);
-      Alert.alert('Đã cập nhật', status === 'paid' ? 'Đã ghi nhận chủ trọ xác nhận nhận tiền mặt.' : 'Hóa đơn đã được đánh dấu quá hạn.');
+      actionAlert('Đã cập nhật', status === 'paid' ? 'Đã ghi nhận chủ trọ xác nhận nhận tiền mặt.' : 'Hóa đơn đã được đánh dấu quá hạn.');
     } catch (error) {
-      Alert.alert('Chưa cập nhật được', error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.');
+      actionAlert('Chưa cập nhật được', error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.');
     } finally {
+      statusLock.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
       <View style={styles.head}>
         <Text style={styles.title}>
           {room?.code} · {formatPeriod(invoice.period)}
@@ -158,7 +166,11 @@ export default function InvoiceDetailScreen() {
       </View>
       <Text style={{ color: muted }}>{tenant?.fullName ?? (invoice.tenantId === store.currentTenantId ? store.currentUser?.fullName : undefined)}</Text>
       <Card>
-        <Row label="Tiền phòng" value={formatVnd(invoice.rent)} />
+        {invoice.promotion && <>
+          <Row label="Tiền phòng gốc" value={formatVnd(Number(invoice.promotion.originalRent))} />
+          <Row label={invoice.promotion.application.title} value={'−' + formatVnd(Number(invoice.promotion.discountAmount))} />
+        </>}
+        <Row label={invoice.promotion ? 'Tiền phòng sau giảm' : 'Tiền phòng'} value={formatVnd(invoice.rent)} />
         <Row label={`Điện (${kwh} kWh)`} value={formatVnd(elec)} />
         <Row label={`Nước (${m3} m³)`} value={formatVnd(water)} />
         <Row label={invoice.otherNote || 'Khoản khác'} value={formatVnd(invoice.other)} />
@@ -183,7 +195,7 @@ export default function InvoiceDetailScreen() {
       </Card>}
       {backendUrl && isLate && invoice.status !== 'paid' && <Card>
         <Text style={styles.section}>Giải trình hóa đơn quá hạn</Text>
-        <Text style={{ color: muted }}>Nếu chưa thể thanh toán, gửi lý do để chủ trọ xem xét. Yêu cầu đang chờ hoặc được chấp nhận sẽ tạm dừng việc tự động kết thúc lưu trú.</Text>
+        <Text style={{ color: muted }}>Nếu chưa thể thanh toán, bạn có thể gửi lý do để chủ trọ xem xét khi kiểm tra hóa đơn.</Text>
         {explanation ? <>
           <Text>{explanation.reason}</Text>
           <Text style={{ fontWeight: '700' }}>{explanation.status === 'pending' ? 'Đang chờ chủ trọ xem xét' : explanation.status === 'accepted' ? 'Lý do đã được chấp nhận' : 'Lý do đã bị từ chối'}</Text>

@@ -1,14 +1,16 @@
+import { actionAlert } from '@/lib/action-feedback';
+import { ContractSigningLink } from '@/components/ContractSigningPanel';
 import {
   roomImageSource,
+  roomNumbers,
   backendUrl,
   request } from '@/lib/backend';
-import { router,
+import { router, Stack,
   useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useState,
+import { useEffect, useState,
   type ComponentProps } from 'react';
-import { Alert,
-  Image,
+import { Image,
   Linking,
   Pressable,
   ScrollView,
@@ -25,12 +27,16 @@ import { Text,
 } from '@/components/Themed';
 import { Card, PrimaryButton } from '@/components/ui';
 import { useRental } from '@/context/RentalContext';
+import { backOrReplace } from '@/lib/navigation';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 import { formatDate, formatVnd } from '@/lib/format';
 import { getRoomPhoto } from '@/lib/room-photos';
 import { RoomInvitations } from '@/components/RoomInvitations';
-import { marketplaceEnabled } from '@/lib/marketplace';
+import { ActionFeedback } from '@/components/ActionFeedback';
+import { useBackendFeatures } from '@/components/FeatureAccess';
 import { ContractReview, PublicReviews } from '@/components/RentalReviews';
-import { TenantDepartureRequest } from '@/components/TenantDepartureRequest';
+import { marketplaceEnabled } from '@/lib/marketplace';
+import type { Room } from '@/lib/types';
 
 const BLUE = '#0866D9';
 
@@ -44,7 +50,15 @@ function amenitySymbol(amenity: string): ComponentProps<typeof SymbolView>['name
 export default function RoomDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const store = useRental();
-  const room = store.roomById(id);
+  const features = useBackendFeatures();
+  const cachedRoom = store.roomById(id);
+  const accountId = store.currentUser?.id;
+  const returnToRooms = () => backOrReplace(store.currentUser?.role === 'host' ? '/rooms' : '/(tabs)');
+  const [fetched, setFetched] = useState<{ key: string; room?: Room; error?: string }>();
+  const [attempt, setAttempt] = useState(0);
+  const roomKey = JSON.stringify([id, accountId, attempt]);
+  const fallback = fetched?.key === roomKey ? fetched : undefined;
+  const room = cachedRoom ?? fallback?.room;
   const muted = useThemeColor({}, 'muted');
   const card = useThemeColor({}, 'card');
   const border = useThemeColor({}, 'border');
@@ -54,16 +68,32 @@ export default function RoomDetailScreen() {
   const [showRepairForm, setShowRepairForm] = useState(false);
   const [repairDesc, setRepairDesc] = useState('');
   const [activeImageIndex, setActiveImageIndex] = useState(0);
+  useUnsavedChanges(occupants !== null || (showRepairForm && !!repairDesc), actionBusy);
+
+  useEffect(() => {
+    if (!backendUrl || !accountId || !id || cachedRoom) return;
+    let active = true;
+    void request<Room>('/rooms/' + encodeURIComponent(id)).then(data => {
+      if (active) setFetched({ key: roomKey, room: roomNumbers(data) });
+    }).catch(error => {
+      if (active) setFetched({ key: roomKey, error: error instanceof Error ? error.message : 'Chưa tải được chi tiết phòng.' });
+    });
+    return () => { active = false; };
+  }, [accountId, cachedRoom, id, roomKey]);
 
   if (!room) {
     return (
       <View style={styles.container}>
-        <Text>Không tìm thấy phòng.</Text>
+        <Text accessibilityRole={fallback?.error ? 'alert' : undefined}>
+          {fallback?.error ?? (backendUrl && accountId && id ? 'Đang tải chi tiết phòng…' : 'Không tìm thấy phòng.')}
+        </Text>
+        {fallback?.error ? <PrimaryButton title="Thử lại" onPress={() => setAttempt(value => value + 1)} /> : null}
       </View>
     );
   }
 
-  const contract = store.activeContractForRoom(room.id);
+  const rentalMode = features?.roomRentalBilling === true;
+  const contract = rentalMode ? undefined : store.activeContractForRoom(room.id);
   const tenant = contract ? store.tenantById(contract.tenantId) : undefined;
 
   const { userRole, currentTenantId, currentUser } = store;
@@ -79,7 +109,7 @@ export default function RoomDetailScreen() {
       return;
     }
     if (!['tenant', 'viewer'].includes(currentUser.role)) {
-      Alert.alert('Không thể gửi yêu cầu', 'Chỉ tài khoản người thuê hoặc người xem mới gửi yêu cầu thuê phòng.');
+      actionAlert('Không thể gửi yêu cầu', 'Chỉ tài khoản người thuê hoặc người xem mới gửi yêu cầu thuê phòng.');
       return;
     }
     if (backendUrl) {
@@ -87,14 +117,14 @@ export default function RoomDetailScreen() {
       return;
     }
     if (store.inquiries.some(i => i.userId === currentUser.id && i.roomId === room.id && ['new','contacted','accepted'].includes(i.status))) {
-      Alert.alert('Đã gửi yêu cầu', 'Bạn có thể theo dõi trong mục Yêu cầu thuê.'); return;
+      actionAlert('Đã gửi yêu cầu', 'Bạn có thể theo dõi trong mục Yêu cầu thuê.'); return;
     }
     setActionBusy(true);
     try {
       await store.addInquiry({roomId:room.id,name:currentUser.fullName,phone:currentUser.phone,message:'Tôi muốn nhắn tin hỏi thêm về phòng này.'});
       router.push('/requests');
     } catch (error) {
-      Alert.alert('Chưa gửi được yêu cầu', error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.');
+      actionAlert('Chưa gửi được yêu cầu', error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.');
     } finally { setActionBusy(false); }
   };
 
@@ -103,10 +133,10 @@ export default function RoomDetailScreen() {
     const limit = occupied ? room.maxOccupants : 100;
     const count = Number(occupants ?? (occupied ? room.currentOccupantsCount : room.maxOccupants));
     if (!Number.isInteger(count) || count < 1 || count > limit) {
-      Alert.alert('Lỗi', `Số người phải từ 1 đến ${limit}.`);
+      actionAlert('Lỗi', `Số người phải từ 1 đến ${limit}.`);
       return;
     }
-    try { await store.updateRoom(room.id, occupied ? { currentOccupantsCount: count } : { maxOccupants: count }); Alert.alert('Thành công', occupied ? 'Đã cập nhật số người đang ở' : 'Đã cập nhật sức chứa của phòng'); } catch(e) { Alert.alert('Chưa lưu được', e instanceof Error?e.message:'Vui lòng thử lại.'); }
+    try { await store.updateRoom(room.id, occupied ? { currentOccupantsCount: count } : { maxOccupants: count }); actionAlert('Thành công', occupied ? 'Đã cập nhật số người đang ở' : 'Đã cập nhật sức chứa của phòng'); } catch(e) { actionAlert('Chưa lưu được', e instanceof Error?e.message:'Vui lòng thử lại.'); }
   };
 
   const propertyAddress = store.properties.find((item) => item.id === room.propertyId)?.address;
@@ -118,23 +148,20 @@ export default function RoomDetailScreen() {
     { label: 'Sức chứa', value: `${room.maxOccupants} người`, icon: { ios: 'person.2', android: 'group', web: 'group' } },
   ];
   return (
-    <SafeAreaView style={styles.screenRoot} edges={['top', 'bottom']}>
-      <View style={styles.topNav}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Quay lại" onPress={() => router.back()} style={styles.navButton}>
-          <SymbolView name={{ ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' }} tintColor="#26364C" size={20} />
-        </Pressable>
-        <Text style={styles.navTitle}>Chi tiết phòng</Text>
-        <View style={styles.navActions}>
+    <SafeAreaView style={styles.screenRoot} edges={['bottom']}>
+      <Stack.Screen options={{ headerRight: () => <View style={styles.navActions}>
           <Pressable accessibilityRole="button" accessibilityLabel="Chia sẻ phòng" onPress={() => Share.share({ message: `Phòng ${room.code} tại ${propertyAddress ?? 'khu trọ'} · ${formatVnd(room.price)}/tháng` })} style={styles.navButton}>
             <SymbolView name={{ ios: 'square.and.arrow.up', android: 'share', web: 'share' }} tintColor="#26364C" size={19} />
           </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel={isFavorite ? 'Bỏ lưu phòng' : 'Lưu phòng'} onPress={() => store.currentUser ? void store.toggleFavorite(room.id).catch(e => Alert.alert('Chưa lưu được', e instanceof Error ? e.message : 'Vui lòng thử lại.')) : router.push('/auth/login')} style={styles.navButton}>
+          <Pressable accessibilityRole="button" accessibilityLabel={isFavorite ? 'Bỏ lưu phòng' : 'Lưu phòng'} onPress={() => store.currentUser ? void store.toggleFavorite(room.id).catch(e => actionAlert('Chưa lưu được', e instanceof Error ? e.message : 'Vui lòng thử lại.')) : router.push('/auth/login')} style={styles.navButton}>
             <SymbolView name={{ ios: isFavorite ? 'heart.fill' : 'heart', android: isFavorite ? 'favorite' : 'favorite_border', web: isFavorite ? 'favorite' : 'favorite_border' }} tintColor={isFavorite ? '#EF476F' : '#26364C'} size={20} />
           </Pressable>
-        </View>
-      </View>
+        </View> }} />
 
       <ScrollView contentContainerStyle={styles.detailContent} showsVerticalScrollIndicator={false}>
+        <ActionFeedback roomId={room.id} />
+        {isMyRoom && backendUrl && <PrimaryButton title="Mở phòng trọ của tôi"
+          onPress={() => router.navigate({ pathname: '/my-room/[id]', params: { id: room.id } })} />}
         <View style={styles.photoStage}>
           {roomImages[activeImageIndex] ? (
             <Image source={roomImageSource(roomImages[activeImageIndex])} style={styles.heroPhoto} resizeMode="cover" />
@@ -154,7 +181,7 @@ export default function RoomDetailScreen() {
             <Image source={roomImageSource(uri)} style={[styles.thumbnail, index === activeImageIndex && styles.activeThumbnail]} resizeMode="cover" />
           </Pressable>)}
         </ScrollView>}
-        {isHost && <View style={styles.editorWrap}><ImageGalleryEditor roomId={room.id} images={roomImages} onChange={async (images) => { setActiveImageIndex(0); await store.updateRoom(room.id, { images }); }} /></View>}
+        {isHost && <View style={styles.editorWrap}><PrimaryButton title="Sửa thông tin phòng" onPress={() => router.push({ pathname: '/room/new', params: { editId: room.id } })} /><ImageGalleryEditor roomId={room.id} images={roomImages} onChange={async (images) => { setActiveImageIndex(0); await store.updateRoom(room.id, { images }); }} /></View>}
 
         <View style={styles.titleBlock}>
           <View style={styles.roomTypeTag}><Text style={styles.roomTypeText}>{room.type === 'premium' ? 'CAO CẤP' : 'PHÒNG TRỌ'}</Text></View>
@@ -180,7 +207,8 @@ export default function RoomDetailScreen() {
           <Text style={styles.section}>Tiện nghi</Text>
           <View style={styles.amenityGrid}>{(room.amenities.length ? room.amenities : ['Chưa cập nhật']).map((amenity) => <View key={amenity} style={styles.amenityChip}><SymbolView name={amenitySymbol(amenity)} tintColor={BLUE} size={16} /><Text style={styles.amenityText}>{amenity}</Text></View>)}</View>
         </View>
-        <RoomCommunity roomId={room.id} endedContractId={store.contracts.find(item => item.roomId === room.id && item.tenantId === currentTenantId && !item.active && !!item.endDate)?.id} />
+        <RoomCommunity roomId={room.id} publicView={!isHost && !isMyRoom && room.listed && room.status === 'vacant' && (!marketplaceEnabled || !!room.listingId)}
+          endedContractId={rentalMode ? undefined : store.contracts.find(item => item.roomId === room.id && item.tenantId === currentTenantId && !item.active && !!item.endDate)?.id} />
         <View style={styles.sectionBlock}>
           <Text style={styles.section}>Chi phí hàng tháng</Text>
           <View style={styles.feeRow}><Text style={styles.feeLabel}>Tiền thuê</Text><Text style={styles.feeValue}>{formatVnd(room.price)}</Text></View>
@@ -189,7 +217,6 @@ export default function RoomDetailScreen() {
         </View>
 
       {isHost && backendUrl && <RoomInvitations key={room.id} room={room} refreshRoom={store.refresh} />}
-      {isTenant && backendUrl && <TenantDepartureRequest room={room} tenantId={currentTenantId} />}
       {isHost && (
         <Card>
           <Text style={styles.section}>{room.status === 'occupied' ? 'Số người đang ở' : 'Sức chứa tối đa (người)'}</Text>
@@ -205,7 +232,7 @@ export default function RoomDetailScreen() {
         </Card>
       )}
 
-      {isMyRoom && (
+      {isMyRoom && !backendUrl && (
         <Card>
           <Text style={styles.section}>Yêu cầu sửa chữa</Text>
           {showRepairForm ? (
@@ -231,8 +258,8 @@ export default function RoomDetailScreen() {
                       }).then(() => {
                         setRepairDesc('');
                         setShowRepairForm(false);
-                        Alert.alert('Đã gửi', 'Chủ nhà đã nhận được yêu cầu sửa chữa.');
-                      }).catch((error) => Alert.alert('Chưa gửi được', error instanceof Error ? error.message : 'Vui lòng thử lại.'));
+                        actionAlert('Đã gửi', 'Chủ nhà đã nhận được yêu cầu sửa chữa.');
+                      }).catch((error) => actionAlert('Chưa gửi được', error instanceof Error ? error.message : 'Vui lòng thử lại.'));
                     }}
                   />
                 </View>
@@ -281,7 +308,11 @@ export default function RoomDetailScreen() {
         </Card>
       )}
 
-      {tenant && contract ? (
+      {rentalMode && isHost && room.status === 'occupied' ? <Card>
+        <Text style={styles.section}>Thông tin thuê phòng</Text>
+        <PrimaryButton title="Hồ sơ thuê phòng" tone="ghost" onPress={() => router.push({ pathname: '/rental/[id]', params: { id: room.id } })} />
+        <PrimaryButton title="Tạo hóa đơn" onPress={() => router.push({ pathname: '/invoice/new', params: { roomId: room.id } })} />
+      </Card> : tenant && contract ? (
         <Card>
           <Text style={styles.section}>Thông tin khách thuê</Text>
           {canSeeTenantInfo ? (
@@ -289,10 +320,13 @@ export default function RoomDetailScreen() {
               <Text style={styles.strong}>{tenant.fullName}</Text>
               <Text>{tenant.phone}</Text>
               <Text style={{ color: muted }}>Từ {formatDate(contract.startDate)}</Text>
+              <PrimaryButton title="Xem hợp đồng" tone="ghost"
+                onPress={() => router.navigate({ pathname: '/contract/[id]', params: { id: contract.id } })} />
+              {features?.contractSigning && <ContractSigningLink contractId={contract.id} actorId={store.currentUser?.id} tenant={isTenant} />}
               <PrimaryButton
                 title="Xem khách thuê"
                 tone="ghost"
-                onPress={() => router.push({ pathname: '/tenant/[id]', params: { id: tenant.id } })}
+                onPress={() => router.navigate({ pathname: '/tenant/[id]', params: { id: tenant.id } })}
               />
               <PrimaryButton
                 title="Tạo hóa đơn"
@@ -308,18 +342,18 @@ export default function RoomDetailScreen() {
           <Text style={styles.section}>Cho thuê phòng này</Text>
           <>
               <PrimaryButton
-                title={marketplaceEnabled ? 'Quản lý tin đăng' : room.listed ? 'Gỡ tin đăng' : 'Đăng tin cho thuê'}
+                title="Quản lý tin đăng"
                 tone="ghost"
-                onPress={() => { if (marketplaceEnabled) router.push('/landlord-listings'); else void store.updateRoom(room.id, { listed: !room.listed }).catch(e=>Alert.alert('Chưa lưu được',e.message)); }}
+                onPress={() => router.push('/landlord-listings')}
               />
               {room.status !== 'maintenance' ? (
                 <PrimaryButton
                   title="Đánh dấu sửa chữa"
                   tone="ghost"
-                  onPress={() => void store.setRoomStatus(room.id, 'maintenance', false).then(() => Alert.alert('Đã cập nhật', 'Phòng đã chuyển sang trạng thái sửa chữa.')).catch(e => Alert.alert('Chưa cập nhật được', e instanceof Error ? e.message : 'Vui lòng thử lại.'))}
+                  onPress={() => void store.setRoomStatus(room.id, 'maintenance', false).then(() => actionAlert('Đã cập nhật', 'Phòng đã chuyển sang trạng thái sửa chữa.')).catch(e => actionAlert('Chưa cập nhật được', e instanceof Error ? e.message : 'Vui lòng thử lại.'))}
                 />
               ) : (
-                <PrimaryButton title="Hoàn tất sửa chữa" tone="ghost" onPress={() => void store.setRoomStatus(room.id, 'vacant', !marketplaceEnabled).then(() => Alert.alert('Đã cập nhật', 'Phòng đã chuyển sang trạng thái trống.')).catch(e => Alert.alert('Chưa cập nhật được', e instanceof Error ? e.message : 'Vui lòng thử lại.'))} />
+                <PrimaryButton title="Hoàn tất sửa chữa" tone="ghost" onPress={() => void store.setRoomStatus(room.id, 'vacant', false).then(() => actionAlert('Đã cập nhật', 'Phòng đã chuyển sang trạng thái trống.')).catch(e => actionAlert('Chưa cập nhật được', e instanceof Error ? e.message : 'Vui lòng thử lại.'))} />
               )}
           </>
         </Card>
@@ -334,13 +368,13 @@ export default function RoomDetailScreen() {
           title="Xóa phòng"
           tone="danger"
           onPress={() =>
-            Alert.alert('Xóa phòng?', `Hành động này không thể hoàn tác. Phòng ${room.code} sẽ bị xóa vĩnh viễn.`, [
+            actionAlert('Xóa phòng?', `Hành động này không thể hoàn tác. Phòng ${room.code} sẽ bị xóa vĩnh viễn.`, [
               { text: 'Hủy', style: 'cancel' },
               {
                 text: 'Xóa',
                 style: 'destructive',
                 onPress: async () => {
-                  try { await store.deleteRoom(room.id); router.back(); } catch(e) { Alert.alert('Chưa xóa được',e instanceof Error?e.message:'Vui lòng thử lại.'); }
+                  try { await store.deleteRoom(room.id); returnToRooms(); } catch(e) { actionAlert('Chưa xóa được',e instanceof Error?e.message:'Vui lòng thử lại.'); }
                 },
               },
             ])
@@ -360,21 +394,21 @@ export default function RoomDetailScreen() {
   );
 }
 
-function RoomCommunity({ roomId, endedContractId }: { roomId: string; endedContractId?: string }) {
+function RoomCommunity({ roomId, endedContractId, publicView }: { roomId: string; endedContractId?: string; publicView: boolean }) {
   const store = useRental(); const muted = useThemeColor({}, 'muted'); const card = useThemeColor({}, 'card'); const border = useThemeColor({}, 'border'); const color = useThemeColor({}, 'text');
   const [report, setReport] = useState(''); const [showReport, setShowReport] = useState(false); const [busy, setBusy] = useState(false);
   const sendReport = async () => {
     if (busy || report.trim().length < 5) return;
     setBusy(true);
-    try { await request('/reports', 'POST', { roomId, reason: report.trim() }); setReport(''); setShowReport(false); Alert.alert('Đã gửi báo cáo', 'Quản trị viên sẽ xem xét tin đăng này.'); }
-    catch (error) { Alert.alert('Chưa gửi được', error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.'); }
+    try { await request('/reports', 'POST', { roomId, reason: report.trim() }); setReport(''); setShowReport(false); actionAlert('Đã gửi báo cáo', 'Quản trị viên sẽ xem xét tin đăng này.'); }
+    catch (error) { actionAlert('Chưa gửi được', error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.'); }
     finally { setBusy(false); }
   };
   const currentUser = store.currentUser;
-  const canReport = currentUser?.role === 'tenant' || currentUser?.role === 'viewer';
-  if (!backendUrl) return null;
+  const canReport = publicView && (currentUser?.role === 'tenant' || currentUser?.role === 'viewer');
+  if (!backendUrl || (!publicView && !endedContractId)) return null;
   return <Card>
-    <PublicReviews key={roomId} roomId={roomId}/>
+    {publicView && <PublicReviews key={roomId} roomId={roomId}/>}
     {endedContractId && <ContractReview contractId={endedContractId}/>}
     {canReport && <View style={{ marginTop: 12, gap: 8 }}>{showReport ? <><TextInput value={report} onChangeText={setReport} multiline maxLength={2000} placeholder="Mô tả lý do báo cáo (ít nhất 5 ký tự)" placeholderTextColor={muted} style={[styles.input, styles.area, { backgroundColor: card, borderColor: border, color }]} /><PrimaryButton title={busy ? 'Đang gửi…' : 'Gửi báo cáo'} disabled={busy || report.trim().length < 5} tone="danger" onPress={() => void sendReport()} /><PrimaryButton title="Hủy" tone="ghost" disabled={busy} onPress={() => setShowReport(false)} /></> : <PrimaryButton title="Báo cáo tin đăng" tone="ghost" onPress={() => setShowReport(true)} />}</View>}
   </Card>;
@@ -429,10 +463,8 @@ const styles = StyleSheet.create({
     minHeight: 80,
     textAlignVertical: 'top',
   },
-  topNav: { height: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, backgroundColor: '#FFFFFF' },
   navButton: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F4F7FB' },
-  navTitle: { color: '#1C2A3F', fontSize: 14, fontWeight: '700' },
-  navActions: { flexDirection: 'row', gap: 7 },
+  navActions: { flexDirection: 'row', gap: 7, backgroundColor: 'transparent' },
   detailContent: { paddingBottom: 24, gap: 16, backgroundColor: '#FFFFFF' },
   photoStage: { position: 'relative', width: '100%', height: 250, backgroundColor: '#E9F1F8' },
   heroPhoto: { width: '100%', height: '100%' },

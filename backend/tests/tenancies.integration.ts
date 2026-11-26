@@ -7,7 +7,7 @@ import request from 'supertest';
 import { createApp } from '../src/app';
 import { Sessions } from '../src/services/sessions';
 
-const url = new URL(parse(readFileSync('.env.test')).DATABASE_URL);
+const url = new URL(process.env.TEST_DATABASE_URL ?? parse(readFileSync('.env.test')).DATABASE_URL);
 assert.ok(
   process.env.NODE_ENV !== 'production' &&
   ['localhost', '127.0.0.1'].includes(url.hostname) &&

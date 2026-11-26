@@ -1,8 +1,9 @@
+import { actionAlert } from '@/lib/action-feedback';
+import { ContractSigningLink } from '@/components/ContractSigningPanel';
 import {
   router,
   useLocalSearchParams } from 'expo-router';
-import { Alert,
-  Linking,
+import { Linking,
   ScrollView,
   StyleSheet,
   } from 'react-native';
@@ -15,7 +16,10 @@ import { Text,
 } from '@/components/Themed';
 import { Card, PrimaryButton } from '@/components/ui';
 import { useRental } from '@/context/RentalContext';
-import { formatDate, formatVnd } from '@/lib/format';
+import { TenantStaySummary, tenantOverviews } from '@/components/TenantStaySummary';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
+import { useSaveAction } from '@/hooks/useSaveAction';
+import { formatPeriod, INVOICE_STATUS_LABEL } from '@/lib/format';
 
 export default function TenantDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -23,54 +27,57 @@ export default function TenantDetailScreen() {
   const tenant = store.tenantById(id);
   const muted = useThemeColor({}, 'muted');
   const [note, setNote] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { saving, save } = useSaveAction();
+  useUnsavedChanges(note !== null && note !== tenant?.note, saving);
+
+  if (store.userRole !== 'host') return <Text style={{padding:24}}>Chỉ chủ trọ được truy cập mục này.</Text>;
 
   if (!tenant) {
     return (
       <View style={styles.container}>
-        <Text>Không tìm thấy khách thuê.</Text>
+        <Text accessibilityRole={store.dataError ? 'alert' : undefined}>{store.dataLoading ? 'Đang tải thông tin người thuê…'
+          : store.dataError || 'Không tìm thấy người thuê trong phạm vi bạn quản lý.'}</Text>
+        {!!store.dataError && <PrimaryButton title="Thử lại" onPress={() => void store.refresh().catch(() => {})} />}
       </View>
     );
   }
 
-  const contracts = store.contracts.filter((item) => item.tenantId === tenant.id);
-  const active = contracts.find((item) => item.active);
-  const room = active ? store.roomById(active.roomId) : undefined;
-
-  if (store.userRole !== 'host') return <Text style={{padding:24}}>Chỉ chủ trọ được truy cập mục này.</Text>;
+  const overview = tenantOverviews(store)(tenant);
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
       <Text style={styles.name}>{tenant.fullName}</Text>
       <Card>
         <Text>Điện thoại: {tenant.phone}</Text>
-        <Text>CCCD: {tenant.idNumber || '—'}</Text>
         <Text>Ghi chú riêng của bạn</Text>
         <TextInput value={note ?? tenant.note} onChangeText={setNote} multiline maxLength={2000} accessibilityLabel="Ghi chú riêng về khách thuê" style={{ borderWidth: 1, borderColor: '#BCCDE0', color: muted, borderRadius: 8, padding: 12 }} />
-        <PrimaryButton title={saving ? 'Đang lưu…' : 'Lưu ghi chú'} disabled={saving || note === null} onPress={async () => {
-          setSaving(true);
-          try { await store.updateTenant(tenant.id, { note: note ?? '' }); setNote(null); }
-          catch (error) { Alert.alert('Chưa lưu được', error instanceof Error ? error.message : 'Vui lòng thử lại.'); }
-          finally { setSaving(false); }
-        }} />
-        <PrimaryButton title="Gọi điện" onPress={() => Linking.openURL(`tel:${tenant.phone}`)} />
+        <PrimaryButton title={saving ? 'Đang lưu…' : 'Lưu ghi chú'} disabled={saving || note === null} onPress={() => void save(async () => {
+          await store.updateTenant(tenant.id, { note: note ?? '' });
+          setNote(null);
+          actionAlert('Đã lưu ghi chú');
+        })} />
+        {tenant.phone ? <PrimaryButton title="Gọi điện" onPress={() => void Linking.openURL(`tel:${tenant.phone}`).catch(() => actionAlert('Không thể mở cuộc gọi'))} /> : null}
       </Card>
-      {active && room ? (
-        <Card>
-          <Text style={styles.section}>Hợp đồng hiện tại</Text>
-          <Text>
-            Phòng {room.code} · {formatVnd(active.monthlyRent)}/tháng
-          </Text>
-          <Text style={{ color: muted }}>Bắt đầu {formatDate(active.startDate)}</Text>
+      <Card>
+        <Text style={styles.section}>Lưu trú và thanh toán</Text>
+        <TenantStaySummary overview={overview} />
+        {overview.contract && <PrimaryButton title="Xem hợp đồng" tone="ghost"
+          onPress={() => router.push({ pathname: '/contract/[id]', params: { id: overview.contract!.id } })} />}
+        {overview.contract && <ContractSigningLink contractId={overview.contract.id} actorId={store.currentUser?.id} />}
+        {overview.openInvoices.length > 0 && <Text style={styles.section}>Hóa đơn chưa thanh toán</Text>}
+        {overview.openInvoices.map(invoice => <PrimaryButton key={invoice.id}
+          title={`${formatPeriod(invoice.period)} · ${INVOICE_STATUS_LABEL[invoice.status]}`}
+          tone="ghost" onPress={() => router.push({ pathname: '/invoice/[id]', params: { id: invoice.id } })} />)}
+        {overview.invoice && overview.openInvoices.length === 0 && <PrimaryButton title="Xem hóa đơn gần nhất" tone="ghost"
+          onPress={() => router.push({ pathname: '/invoice/[id]', params: { id: overview.invoice!.id } })} />}
+        {overview.roomId ? (
           <PrimaryButton
             title="Mở phòng"
             tone="ghost"
-            onPress={() => router.push({ pathname: '/room/[id]', params: { id: room.id } })}
+            onPress={() => router.navigate({ pathname: '/room/[id]', params: { id: overview.roomId! } })}
           />
-        </Card>
-      ) : (
-        <Text style={{ color: muted }}>Khách chưa được gắn phòng.</Text>
-      )}
+        ) : null}
+      </Card>
     </ScrollView>
   );
 }

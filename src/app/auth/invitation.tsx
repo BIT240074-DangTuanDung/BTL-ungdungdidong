@@ -71,7 +71,7 @@ function InvitationForm({ signedIn, code, setCode }: { signedIn: boolean; code: 
     if (lock.current) return;
     const value = code.trim().toLowerCase();
     if (!/^[a-f0-9]{32}$/.test(value)) {
-      setError('Mã gồm 32 ký tự. Hãy dán nguyên mã do chủ trọ gửi.');
+      setError('Mã gồm 32 ký tự. Hãy dán nguyên mã bạn được gửi.');
       return;
     }
     lock.current = true;
@@ -104,7 +104,7 @@ function InvitationForm({ signedIn, code, setCode }: { signedIn: boolean; code: 
     {records && !active && <Card><Text style={hub.section}>Bạn chưa có phòng đang thuê</Text>
       <PrimaryButton title="Tiếp tục tìm phòng" tone="ghost" onPress={() => router.replace('/(tabs)')} /></Card>}
     {!active && <Card>
-      <Text style={hub.section}>Nhập mã mời từ chủ trọ</Text>
+      <Text style={hub.section}>Nhập mã mời vào phòng</Text>
       <TextInput accessibilityLabel="Mã mời" placeholder="Dán mã mời 32 ký tự" placeholderTextColor="#343F50"
         value={code} editable={!busy} autoCapitalize="none" autoCorrect={false}
         onChangeText={value => { setCode(value); setPreview(null); setError(''); setNotice(''); }}

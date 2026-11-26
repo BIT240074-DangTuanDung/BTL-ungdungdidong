@@ -34,7 +34,7 @@ export function RoomTile({ room }: { room: Room }) {
   const saved = store.currentUser?.favorites?.includes(room.id);
   const photo = getRoomPhoto(room);
   return <Card style={{ padding: 0, overflow: 'hidden', borderRadius: 14 }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={`Xem phòng ${room.code}`} onPress={() => router.push({ pathname: room.listingId ? '/listing/[id]' : '/room/[id]', params: { id: room.listingId ?? room.id } } as never)}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Xem phòng ${room.code}`} onPress={() => router.navigate({ pathname: room.listingId ? '/listing/[id]' : '/room/[id]', params: { id: room.listingId ?? room.id } } as never)}>
       {photo ? <View style={{ position: 'relative' }}><Image source={photo.source} style={{ width: '100%', height: 195 }} resizeMode="cover" />{photo.isIllustration && <View style={{ position: 'absolute', left: 10, bottom: 10, borderRadius: 8, backgroundColor: 'rgba(22,36,56,0.76)', paddingHorizontal: 8, paddingVertical: 4 }}><Text style={{ color: '#FFFFFF', fontSize: 9, fontWeight: '700' }}>Ảnh minh họa</Text></View>}</View> : <View style={{ height: 170, backgroundColor: chip, alignItems: 'center', justifyContent: 'center' }}><Text style={{ fontSize: 52, color: '#0060DF' }}>⌂</Text><Text style={hub.subtitle}>Phòng {room.code}</Text></View>}
       <View style={{ padding: 14, gap: 8 }}><Text style={hub.section}>Phòng {room.code}</Text><Text style={hub.subtitle}>⌖ {property?.address}</Text><View style={hub.row}><Text style={hub.price}>{formatVnd(room.price)}/tháng</Text><Text style={hub.subtitle}>{room.area} m²</Text></View></View>
     </Pressable>

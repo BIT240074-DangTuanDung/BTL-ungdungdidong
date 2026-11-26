@@ -1,4 +1,4 @@
-import type { AppData, Room } from './types';
+import type { AppData, Contract, Inquiry, Invoice, Room } from './types';
 
 const PROPERTY_ID = 'prop_bt';
 
@@ -41,7 +41,11 @@ function buildRooms(): Room[] {
   return rooms;
 }
 
-export const seedData: AppData = {
+export const seedData: Omit<AppData, 'contracts' | 'invoices' | 'inquiries'> & {
+  contracts: Omit<Contract, 'promotion'>[];
+  invoices: Omit<Invoice, 'promotion'>[];
+  inquiries: Omit<Inquiry, 'promotion'>[];
+} = {
   properties: [
     {
       id: PROPERTY_ID,

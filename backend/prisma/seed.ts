@@ -85,7 +85,7 @@ async function main() {
       }});
     }
     for (const i of seedData.inquiries) {
-      const { room: _room, listing: _listing, ...inquiry } = i;
+      const { room: _room, listing: _listing, user: _user, ...inquiry } = i;
       await tx.inquiry.create({data:{...inquiry,id:demoId(i.id),roomId:demoId(i.roomId),userId:demoId("user_viewer"),createdAt:new Date(i.createdAt)}});
     }
     for (const r of seedData.repairRequests) {

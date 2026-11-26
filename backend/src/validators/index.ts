@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { contractTermsBody } from "./contract-terms";
 export const id = z.string().uuid();
 export const text = z.string().trim().min(1).max(200);
 export const phone = z.string().trim().min(5).max(30);
@@ -31,7 +32,12 @@ export const pagination = {
 };
 export const pageQuery = z.object(pagination).strict();
 export const propertyBody = z
-  .object({ name: text, address: z.string().trim().min(1).max(500) })
+  .object({
+    name: text,
+    address: z.string().trim().min(1).max(500),
+    description: z.string().trim().max(5000).optional(),
+    amenities: z.array(text).max(50).optional(),
+  })
   .strict();
 export const profileBody = z
   .object({ fullName: text.optional(), phone: phone.optional(), email: z.string().trim().email().max(254).transform(value => value.toLowerCase()).optional() })
@@ -93,21 +99,21 @@ export const roomQuery = z
   .strict();
 export const contractBody = z
   .object({
+    inquiryId: id.optional(),
     roomId: id,
     tenantId: id,
     startDate: date,
     endDate: date.optional(),
     monthlyRent: money.refine((v) => Number(v) > 0),
     deposit: money.default("0"),
+    terms: contractTermsBody.optional(),
   })
   .strict()
   .refine(
     (v) => !v.endDate || v.endDate > v.startDate,
     "End must be after start",
   );
-export const invoiceBody = z
-  .object({
-    contractId: id,
+const invoiceFields = {
     period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
     dueDate: date.optional(),
     electricityOld: meter,
@@ -116,17 +122,23 @@ export const invoiceBody = z
     waterNew: meter,
     other: money.default("0"),
     otherNote: z.string().max(1000).default(""),
-  })
-  .strict()
-  .refine(
-    (v) =>
-      Number(v.electricityNew) >= Number(v.electricityOld) &&
-      Number(v.waterNew) >= Number(v.waterOld),
-    "Meters must not decrease",
-  );
-export const inquiryBody = z
-  .object({ roomId: id, listingId: id.optional(), name: text.optional(), phone: phone.optional(), message: z.string().max(2000).default("") })
-  .strict();
+};
+const validMeters = (v: { electricityNew: string; electricityOld: string; waterNew: string; waterOld: string }) =>
+  Number(v.electricityNew) >= Number(v.electricityOld) && Number(v.waterNew) >= Number(v.waterOld);
+export const invoiceBody = z.object({ contractId: id, ...invoiceFields }).strict().refine(validMeters, 'Meters must not decrease');
+export const rentalInvoiceBody = z.object({ roomRentalId: id, ...invoiceFields }).strict().refine(validMeters, 'Meters must not decrease');
+export const roomRentalBody = z.object({
+  inquiryId: id.optional(), tenantId: id, startDate: date,
+  monthlyRent: money.refine((value) => Number(value) > 0),
+}).strict();
+export const inquiryBody = z.object({
+  roomId: id, listingId: id.optional(), name: text.optional(), phone: phone.optional(),
+  message: z.string().max(2000).default(""),
+  promotion: z.object({ campaignId: id, approvedVersion: z.number().int().positive(), originalRent: money,
+    discountAmount: money.optional(), discountPeriods: z.number().int().min(1).max(12).optional() }).strict().optional(),
+  promotionConfirmed: z.literal(true).optional(),
+  referralCode: z.string().trim().length(32).regex(/^[a-f\d]+$/i).transform(value => value.toUpperCase()).optional(),
+}).strict().refine(value => !(value.promotion || value.promotionConfirmed || value.referralCode) || value.listingId);
 export const repairBody = z
   .object({
     roomId: id,

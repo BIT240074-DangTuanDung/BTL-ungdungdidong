@@ -29,7 +29,7 @@
 - **Chủ trọ:** đăng ký tên đăng nhập, email, mật khẩu, họ tên, số điện thoại, địa chỉ khu trọ và số phòng đăng ký. Tài khoản dùng được ngay; hệ thống tạo khu trọ mới nhưng chưa tạo phòng. Chủ trọ thêm từng phòng và không thể vượt số phòng đã đăng ký.
 - **Người thuê:** đăng ký bằng mã mời do chủ trọ tạo và chọn khu trọ tương ứng. Chủ trọ xác nhận yêu cầu trước khi ghi nhận người thuê vào phòng.
 - **Yêu cầu thuê từ tin công khai:** người xem điền họ tên, số điện thoại và lời nhắn mà không cần tạo tài khoản; API giới hạn số lần gửi và chỉ nhận yêu cầu cho tin đang đăng.
-- **Admin:** tạo riêng theo `ADMIN_GUIDE.md`; quản lý tài khoản chủ trọ, trạng thái hoạt động, tin đăng và báo cáo. Không phải duyệt trước đăng ký chủ trọ.
+- **Admin:** quản lý tài khoản chủ trọ, trạng thái hoạt động, tin đăng và báo cáo. Xem [hướng dẫn Admin Web](admin-web/README.md) và [thiết lập QA](docs/QA_SETUP.md).
 
 ## Các chức năng đang kết nối API
 

@@ -1,3 +1,5 @@
+import type { PromotionSummary } from './campaigns';
+
 export type RoomStatus = 'vacant' | 'occupied' | 'reserved' | 'maintenance';
 export type InvoiceStatus = 'unpaid' | 'paid' | 'overdue';
 export type InquiryStatus = 'new' | 'contacted' | 'accepted' | 'rejected' | 'cancelled';
@@ -23,6 +25,8 @@ export type Property = {
   id: string;
   name: string;
   address: string;
+  description?: string;
+  amenities?: string[];
   registeredRoomCount?: number;
 };
 
@@ -55,9 +59,26 @@ export type Tenant = {
   phone: string;
   idNumber: string;
   note: string;
+  stay?: {
+    roomId: string;
+    roomCode: string;
+    propertyName: string;
+    startedAt: string;
+    endedAt: string | null;
+    roommates: string[];
+  } | null;
+};
+
+export type ContractActivation = {
+  code: string;
+  message: string;
+  startDate: string | null;
+  canInvoice: boolean;
 };
 
 export type Contract = {
+  activation?: ContractActivation;
+  promotion?: PromotionSummary | null;
   id: string;
   roomId: string;
   tenantId: string;
@@ -66,6 +87,18 @@ export type Contract = {
   monthlyRent: number;
   deposit: number;
   active: boolean;
+};
+
+export type ContractDetail = Omit<Contract, 'endDate' | 'monthlyRent' | 'deposit'> & {
+  endDate: string | null;
+  monthlyRent: string | number;
+  deposit: string | number;
+  acknowledgedAt: string | null;
+  termsAvailable?: boolean;
+  versioned?: boolean;
+  currentVersion?: { number: number; receivedAt: string | null };
+  room: { code: string; property: { id: string; name: string; address: string } };
+  tenant: { fullName: string };
 };
 
 export type RepairRequest = {
@@ -80,6 +113,8 @@ export type RepairRequest = {
 };
 
 export type Invoice = {
+  total?: number | string;
+  promotion?: { originalRent: string; discountAmount: string; application: { title: string } } | null;
   electricityRate?: number;
   waterRate?: number;
   id: string;
@@ -100,6 +135,8 @@ export type Invoice = {
 };
 
 export type Inquiry = {
+  promotion?: PromotionSummary | null;
+  user?: { tenantId: string | null } | null;
   listing?: { title: string } | null;
   room?: { code: string };
   userId?: string;

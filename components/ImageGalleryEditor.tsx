@@ -56,7 +56,7 @@ export function ImageGalleryEditor({images,onChange,roomId}:{images:string[];onC
     finally{lock.current=false;setBusy(false);}
   };
   if(!canEdit)return null;
-  if(backendUrl&&!roomId)return <Text>Lưu phòng trước, sau đó mở chi tiết phòng và nhấn “+ Thêm ảnh”.</Text>;
+  if(backendUrl&&!roomId)return <Text>Sau khi lưu, bạn có thể thêm ảnh ngay trong chi tiết phòng.</Text>;
   return <View style={{gap:12}}>
     <ScrollView horizontal contentContainerStyle={{gap:12,paddingVertical:8}}>
       {images.map((uri,index)=><View key={uri} style={{width:140}}>

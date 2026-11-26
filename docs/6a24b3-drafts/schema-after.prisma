@@ -1,0 +1,1288 @@
+// REVIEW ONLY - full proposed NV-01 and DI-01 schema.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  admin
+  host
+  tenant
+  viewer
+}
+
+enum RoomStatus {
+  vacant
+  occupied
+  reserved
+  maintenance
+}
+
+enum RoomType {
+  premium
+  standard
+}
+
+enum InvoiceStatus {
+  unpaid
+  paid
+  overdue
+}
+
+enum InquiryStatus {
+  new
+  contacted
+  accepted
+  rejected
+  cancelled
+}
+
+enum RepairStatus {
+  pending
+  in_progress
+  completed
+  cancelled
+}
+
+model User {
+  signingOwned ContractSigningRecord[] @relation("SigningOwner")
+  signingReceived ContractSigningRecord[] @relation("SigningRespondent")
+  requestReplays RequestReplay[]
+  publishedContractVersions ContractVersion[]
+  contractVersionReceipts ContractVersionReceipt[]
+  proposedContractChanges ContractChangeRequest[] @relation("ContractChangeProposer")
+  decidedContractChanges ContractChangeRequest[] @relation("ContractChangeReviewer")
+  preparedHandovers ContractHandover[]
+  contractHandoverConfirmations ContractHandoverConfirmation[]
+  referralPrograms ReferralProgram[]
+  referralPayouts ReferralPayout[]
+  issuedInvitations          TenantInvitation[]
+  landlordProfile            LandlordProfile?
+  listingDecisions           ListingDecision[]
+  campaigns                  Campaign[]
+  email                      String?                    @unique
+  emailVerifiedAt            DateTime?                  @db.Timestamptz(3)
+  avatarUrl                  String?
+  sessions                   AuthSession[]
+  passwordResets             PasswordReset[]
+  hostApplications           HostApplication[]          @relation("HostApplicant")
+  reviewedApplications       HostApplication[]          @relation("HostReviewer")
+  reviewedRentalRequests     RentalRequest[]            @relation("RentalRequestReviewer")
+  reviewedDepartureRequests  TenancyDepartureRequest[]  @relation("DepartureRequestReviewer")
+  reviewedLatePaymentReasons InvoiceLatePaymentReason[] @relation("LatePaymentReasonReviewer")
+  assets                     MediaAsset[]
+  viewings                   Viewing[]
+  reports                    ViolationReport[]          @relation("ReportAuthor")
+  resolvedReports            ViolationReport[]          @relation("ReportResolver")
+  notifications              Notification[]
+  pushDevices                PushDevice[]
+  auditLogs                  AuditLog[]
+  tenantLinks                LandlordTenant[]
+  recordedPayments           Payment[]
+  amendments                 ContractAmendment[]
+
+  id            String     @id @default(uuid()) @db.Uuid
+  createdAt     DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime   @updatedAt @db.Timestamptz(3)
+  username      String     @unique
+  disabled      Boolean    @default(false)
+  passwordHash  String
+  role          UserRole   @default(viewer)
+  fullName      String
+  phone         String
+  isDepositPaid Boolean    @default(false)
+  tenantId      String?    @unique @db.Uuid
+  tenant        Tenant?    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  properties    Property[]
+  favorites     Favorite[]
+  inquiries     Inquiry[]
+}
+
+model Property {
+  referralPrograms ReferralProgram[]
+  id        String   @id @default(uuid()) @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  ownerId   String   @db.Uuid
+  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  name      String
+  address   String
+  description String   @default("")
+  amenities   String[] @default([])
+  registeredRoomCount Int @default(0)
+  rooms     Room[]
+  campaigns Campaign[]
+
+  @@index([ownerId])
+}
+
+model Room {
+  referralPrograms ReferralProgram[]
+  invitations       TenantInvitation[]
+  tenancies         Tenancy[]
+  listings          RoomListing[]
+  campaigns         Campaign[]
+  imageRecords      RoomImage[]
+  moderationStatus  ListingModerationStatus?
+  moderationNote    String?                   @db.VarChar(2000)
+  viewings          Viewing[]
+  reviews           Review[]
+  reports           ViolationReport[]
+  amenityLinks      RoomAmenity[]
+  assets            MediaAsset[]
+  serviceCharges    ServiceCharge[]
+  departureRequests TenancyDepartureRequest[]
+
+  id                    String          @id @default(uuid()) @db.Uuid
+  createdAt             DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime        @updatedAt @db.Timestamptz(3)
+  propertyId            String          @db.Uuid
+  property              Property        @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  type                  RoomType        @default(standard)
+  code                  String
+  floor                 Int
+  area                  Decimal         @db.Decimal(10, 2)
+  price                 Decimal         @db.Decimal(18, 2)
+  deposit               Decimal         @db.Decimal(18, 2)
+  electricityRate       Decimal         @db.Decimal(18, 2)
+  waterRate             Decimal         @db.Decimal(18, 2)
+  status                RoomStatus      @default(vacant)
+  amenities             String[]        @default([])
+  description           String          @default("")
+  listed                Boolean         @default(false)
+  maxOccupants          Int             @default(1)
+  currentOccupantsCount Int             @default(0)
+  images                String[]        @default([])
+  contracts             Contract[]
+  invoices              Invoice[]
+  inquiries             Inquiry[]
+  repairRequests        RepairRequest[]
+  favorites             Favorite[]
+
+  @@unique([propertyId, code])
+  @@index([listed, status])
+}
+
+model Tenant {
+  signingRecords ContractSigningRecord[]
+  contractVersionReceipts ContractVersionReceipt[]
+  referralCodes ReferralCode[]
+  referralsMade Referral[] @relation("ReferralReferrer")
+  referralsReceived Referral[] @relation("ReferralRenter")
+  invitations                  TenantInvitation[]
+  tenancies                    Tenancy[]
+  landlordLinks                LandlordTenant[]
+  reviews                      Review[]
+  rentalRequests               RentalRequest[]
+  departureRequestsMade        TenancyDepartureRequest[] @relation("DepartureRequestRequester")
+  departureRequestsTargetingMe TenancyDepartureRequest[] @relation("DepartureRequestDepartingTenant")
+
+  id                 String                     @id @default(uuid()) @db.Uuid
+  createdAt          DateTime                   @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime                   @updatedAt @db.Timestamptz(3)
+  fullName           String
+  phone              String
+  idNumber           String?
+  note               String                     @default("")
+  user               User?
+  contracts          Contract[]
+  invoices           Invoice[]
+  latePaymentReasons InvoiceLatePaymentReason[]
+  repairRequests     RepairRequest[]
+
+  @@index([phone])
+}
+
+model Contract {
+  signingRecords ContractSigningRecord[]
+  versions ContractVersion[]
+  versionReceipts ContractVersionReceipt[]
+  changeRequests ContractChangeRequest[]
+  handovers ContractHandover[]
+  referral Referral?
+  promotion      PromotionApplication?
+  reviews        Review[]
+  amendments     ContractAmendment[]
+  rentalRequests RentalRequest[]
+
+  id          String    @id @default(uuid()) @db.Uuid
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+  roomId      String    @db.Uuid
+  tenantId    String    @db.Uuid
+  room        Room      @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  startDate   DateTime  @db.Date
+  endDate     DateTime? @db.Date
+  monthlyRent Decimal   @db.Decimal(18, 2)
+  deposit     Decimal   @db.Decimal(18, 2)
+  active      Boolean   @default(true)
+  invoices    Invoice[]
+
+  @@unique([id, roomId, tenantId])
+  @@unique([id, tenantId])
+  @@index([roomId, active])
+  @@index([tenantId, active])
+}
+
+model Invoice {
+  referral Referral?
+  promotion         InvoicePromotion?
+  dueDate           DateTime                  @db.Date
+  payments          Payment[]
+  charges           InvoiceCharge[]
+  latePaymentReason InvoiceLatePaymentReason?
+
+  id              String        @id @default(uuid()) @db.Uuid
+  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
+  contractId      String        @db.Uuid
+  roomId          String        @db.Uuid
+  tenantId        String        @db.Uuid
+  contract        Contract      @relation(fields: [contractId, roomId, tenantId], references: [id, roomId, tenantId], onDelete: Restrict)
+  room            Room          @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  period          String        @db.VarChar(7)
+  rent            Decimal       @db.Decimal(18, 2)
+  electricityRate Decimal       @db.Decimal(18, 2)
+  waterRate       Decimal       @db.Decimal(18, 2)
+  electricityOld  Decimal       @db.Decimal(14, 3)
+  electricityNew  Decimal       @db.Decimal(14, 3)
+  waterOld        Decimal       @db.Decimal(14, 3)
+  waterNew        Decimal       @db.Decimal(14, 3)
+  other           Decimal       @default(0) @db.Decimal(18, 2)
+  otherNote       String        @default("")
+  status          InvoiceStatus @default(unpaid)
+  paidAt          DateTime?     @db.Timestamptz(3)
+
+  @@unique([id, roomId])
+  @@unique([roomId, period])
+  @@index([contractId, roomId, tenantId])
+  @@index([tenantId, status])
+  @@index([status, paidAt])
+}
+
+model Inquiry {
+  referral Referral?
+  promotion PromotionApplication?
+  listingId String?       @db.Uuid
+  listing   RoomListing?  @relation(fields: [listingId, roomId], references: [id, roomId], onDelete: Restrict)
+  id        String        @id @default(uuid()) @db.Uuid
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime      @updatedAt @db.Timestamptz(3)
+  roomId    String        @db.Uuid
+  room      Room          @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  userId    String?       @db.Uuid
+  user      User?         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  name      String
+  phone     String
+  message   String        @default("")
+  status    InquiryStatus @default(new)
+
+  @@index([roomId, status])
+  @@index([userId, status])
+}
+
+model RepairRequest {
+  id          String       @id @default(uuid()) @db.Uuid
+  createdAt   DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @db.Timestamptz(3)
+  roomId      String       @db.Uuid
+  tenantId    String       @db.Uuid
+  room        Room         @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  tenant      Tenant       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  description String
+  images      String[]     @default([])
+  status      RepairStatus @default(pending)
+
+  @@index([roomId, status])
+  @@index([tenantId, status])
+}
+
+model Favorite {
+  id        String   @id @default(uuid()) @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  userId    String   @db.Uuid
+  roomId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, roomId])
+  @@index([roomId])
+}
+
+// Additive groundwork. Existing API fields remain the source of truth until each module is connected.
+enum ViewingStatus {
+  pending
+  confirmed
+  completed
+  cancelled
+}
+
+enum ApplicationStatus {
+  pending
+  approved
+  rejected
+}
+
+enum ReportStatus {
+  pending
+  investigating
+  resolved
+  dismissed
+}
+
+enum PaymentMethod {
+  cash
+  bank_transfer
+}
+
+enum PaymentStatus {
+  pending
+  confirmed
+  rejected
+}
+
+enum EmailTokenPurpose {
+  password_reset
+  email_verification
+}
+
+enum RentalRequestType {
+  renewal
+  move_out
+}
+
+enum RentalRequestStatus {
+  pending
+  accepted
+  rejected
+  cancelled
+}
+
+enum LatePaymentReasonStatus {
+  pending
+  accepted
+  rejected
+}
+
+model AuthSession {
+  id                String    @id @default(uuid()) @db.Uuid
+  userId            String    @db.Uuid
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash         String    @unique @db.Char(64)
+  credentialVersion String    @db.Char(64)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt         DateTime  @db.Timestamptz(3)
+  revokedAt         DateTime? @db.Timestamptz(3)
+  lastSeenAt        DateTime? @db.Timestamptz(3)
+  deviceLabel       String?   @db.VarChar(200)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+}
+
+model PasswordReset {
+  purpose   EmailTokenPurpose @default(password_reset)
+  id        String            @id @default(uuid()) @db.Uuid
+  userId    String            @db.Uuid
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String            @unique @db.Char(64)
+  createdAt DateTime          @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime          @db.Timestamptz(3)
+  usedAt    DateTime?         @db.Timestamptz(3)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+}
+
+model HostApplication {
+  document     HostApplicationDocument?
+  id           String                   @id @default(uuid()) @db.Uuid
+  userId       String                   @db.Uuid
+  user         User                     @relation("HostApplicant", fields: [userId], references: [id], onDelete: Restrict)
+  status       ApplicationStatus        @default(pending)
+  reason       String                   @default("") @db.VarChar(2000)
+  reviewedById String?                  @db.Uuid
+  reviewedBy   User?                    @relation("HostReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reviewedAt   DateTime?                @db.Timestamptz(3)
+  decisionNote String?                  @db.VarChar(2000)
+  createdAt    DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime                 @updatedAt @db.Timestamptz(3)
+
+  @@index([userId, status])
+  @@index([status, createdAt])
+  @@index([reviewedById])
+}
+
+model LandlordTenant {
+  id         String    @id @default(uuid()) @db.Uuid
+  ownerId    String    @db.Uuid
+  owner      User      @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  tenantId   String    @db.Uuid
+  tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  note       String    @default("") @db.VarChar(2000)
+  archivedAt DateTime? @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@unique([ownerId, tenantId])
+  @@index([tenantId])
+}
+
+model MediaAsset {
+  roomImages RoomImage[]
+  id         String      @id @default(uuid()) @db.Uuid
+  ownerId    String      @db.Uuid
+  owner      User        @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  roomId     String?     @db.Uuid
+  room       Room?       @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  storageKey String      @unique @db.VarChar(500)
+  mimeType   String      @db.VarChar(100)
+  byteSize   Int
+  width      Int
+  height     Int
+  deletedAt  DateTime?   @db.Timestamptz(3)
+  createdAt  DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@index([ownerId, createdAt])
+  @@index([roomId])
+  @@index([deletedAt])
+}
+
+model Viewing {
+  listingId          String?       @db.Uuid
+  listing            RoomListing?  @relation(fields: [listingId, roomId], references: [id, roomId], onDelete: Restrict)
+  id                 String        @id @default(uuid()) @db.Uuid
+  roomId             String        @db.Uuid
+  room               Room          @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  userId             String        @db.Uuid
+  user               User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  scheduledAt        DateTime      @db.Timestamptz(3)
+  status             ViewingStatus @default(pending)
+  note               String        @default("") @db.VarChar(2000)
+  cancelledAt        DateTime?     @db.Timestamptz(3)
+  cancellationReason String?       @db.VarChar(1000)
+  completedAt        DateTime?     @db.Timestamptz(3)
+  createdAt          DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@index([roomId, scheduledAt])
+  @@index([userId, status, scheduledAt])
+}
+
+model Review {
+  id               String    @id @default(uuid()) @db.Uuid
+  contractId       String    @unique @db.Uuid
+  roomId           String    @db.Uuid
+  tenantId         String    @db.Uuid
+  contract         Contract  @relation(fields: [contractId, roomId, tenantId], references: [id, roomId, tenantId], onDelete: Restrict)
+  room             Room      @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  tenant           Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  rating           Int
+  comment          String    @default("") @db.VarChar(3000)
+  hiddenAt         DateTime? @db.Timestamptz(3)
+  moderationReason String?   @db.VarChar(1000)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@index([roomId, createdAt])
+  @@index([tenantId])
+  @@index([contractId, roomId, tenantId])
+}
+
+model ViolationReport {
+  listingId      String?      @db.Uuid
+  listing        RoomListing? @relation(fields: [listingId, roomId], references: [id, roomId], onDelete: Restrict)
+  id             String       @id @default(uuid()) @db.Uuid
+  reporterId     String       @db.Uuid
+  reporter       User         @relation("ReportAuthor", fields: [reporterId], references: [id], onDelete: Restrict)
+  roomId         String       @db.Uuid
+  room           Room         @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  reason         String       @db.VarChar(2000)
+  status         ReportStatus @default(pending)
+  resolvedById   String?      @db.Uuid
+  resolvedBy     User?        @relation("ReportResolver", fields: [resolvedById], references: [id], onDelete: Restrict)
+  resolvedAt     DateTime?    @db.Timestamptz(3)
+  resolutionNote String?      @db.VarChar(2000)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+
+  @@index([reporterId, createdAt])
+  @@index([roomId, status])
+  @@index([status, createdAt])
+  @@index([resolvedById])
+}
+
+model Amenity {
+  id        String        @id @default(uuid()) @db.Uuid
+  code      String        @unique @db.VarChar(64)
+  name      String        @db.VarChar(100)
+  active    Boolean       @default(true)
+  rooms     RoomAmenity[]
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime      @updatedAt @db.Timestamptz(3)
+}
+
+model RoomAmenity {
+  roomId    String  @db.Uuid
+  amenityId String  @db.Uuid
+  room      Room    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  amenity   Amenity @relation(fields: [amenityId], references: [id], onDelete: Restrict)
+
+  @@id([roomId, amenityId])
+  @@index([amenityId])
+}
+
+model Notification {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  eventKey  String    @db.VarChar(200)
+  type      String    @db.VarChar(64)
+  title     String    @db.VarChar(200)
+  body      String    @db.VarChar(2000)
+  route     String?   @db.VarChar(500)
+  readAt    DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@unique([userId, eventKey])
+  @@index([userId, readAt, createdAt])
+}
+
+model PushDevice {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token      String    @unique @db.VarChar(512)
+  platform   String    @db.VarChar(20)
+  disabledAt DateTime? @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@index([userId])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String   @db.Uuid
+  actor      User     @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  action     String   @db.VarChar(100)
+  entityType String   @db.VarChar(100)
+  entityId   String   @db.Uuid
+  requestId  String?  @db.VarChar(100)
+  details    Json     @default("{}")
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId, createdAt])
+  @@index([createdAt])
+}
+
+model ContractAmendment {
+  id              String    @id @default(uuid()) @db.Uuid
+  contractId      String    @db.Uuid
+  contract        Contract  @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  actorId         String    @db.Uuid
+  actor           User      @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  previousEndDate DateTime? @db.Date
+  newEndDate      DateTime  @db.Date
+  reason          String    @db.VarChar(2000)
+  createdAt       DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([contractId, createdAt])
+  @@index([actorId])
+}
+
+model RentalRequest {
+  id               String              @id @default(uuid()) @db.Uuid
+  contractId       String              @db.Uuid
+  tenantId         String              @db.Uuid
+  contract         Contract            @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  tenant           Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  type             RentalRequestType
+  requestedEndDate DateTime            @db.Date
+  reason           String              @default("") @db.VarChar(2000)
+  status           RentalRequestStatus @default(pending)
+  reviewedById     String?             @db.Uuid
+  reviewedBy       User?               @relation("RentalRequestReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reviewedAt       DateTime?           @db.Timestamptz(3)
+  decisionNote     String?             @db.VarChar(2000)
+  createdAt        DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime            @updatedAt @db.Timestamptz(3)
+
+  @@index([tenantId, status, createdAt])
+  @@index([contractId, createdAt])
+  @@index([reviewedById])
+}
+
+model ServiceCharge {
+  id             String          @id @default(uuid()) @db.Uuid
+  roomId         String          @db.Uuid
+  room           Room            @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  name           String          @db.VarChar(100)
+  unit           String          @db.VarChar(30)
+  unitPrice      Decimal         @db.Decimal(18, 2)
+  active         Boolean         @default(true)
+  invoiceCharges InvoiceCharge[]
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime        @updatedAt @db.Timestamptz(3)
+
+  @@unique([id, roomId])
+  @@unique([roomId, name])
+}
+
+model InvoiceCharge {
+  roomId          String         @db.Uuid
+  id              String         @id @default(uuid()) @db.Uuid
+  invoiceId       String         @db.Uuid
+  invoice         Invoice        @relation(fields: [invoiceId, roomId], references: [id, roomId], onDelete: Restrict)
+  serviceChargeId String?        @db.Uuid
+  serviceCharge   ServiceCharge? @relation(fields: [serviceChargeId, roomId], references: [id, roomId], onDelete: Restrict)
+  name            String         @db.VarChar(100)
+  unit            String         @db.VarChar(30)
+  quantity        Decimal        @db.Decimal(14, 3)
+  unitPrice       Decimal        @db.Decimal(18, 2)
+  createdAt       DateTime       @default(now()) @db.Timestamptz(3)
+
+  @@unique([invoiceId, name])
+  @@index([serviceChargeId])
+}
+
+model InvoiceLatePaymentReason {
+  id           String                  @id @default(uuid()) @db.Uuid
+  invoiceId    String                  @unique @db.Uuid
+  invoice      Invoice                 @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  tenantId     String                  @db.Uuid
+  tenant       Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  reason       String                  @db.VarChar(1500)
+  status       LatePaymentReasonStatus @default(pending)
+  submittedAt  DateTime                @default(now()) @db.Timestamptz(3)
+  reviewedById String?                 @db.Uuid
+  reviewer     User?                   @relation("LatePaymentReasonReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reviewedAt   DateTime?               @db.Timestamptz(3)
+  decisionNote String?                 @db.VarChar(1000)
+
+  @@index([tenantId, status, submittedAt])
+  @@index([reviewedById])
+}
+
+model Payment {
+  referral Referral?
+  id             String        @id @default(uuid()) @db.Uuid
+  invoiceId      String        @db.Uuid
+  invoice        Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  recordedById   String        @db.Uuid
+  recordedBy     User          @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  idempotencyKey String        @unique @db.VarChar(100)
+  amount         Decimal       @db.Decimal(18, 2)
+  method         PaymentMethod
+  status         PaymentStatus @default(pending)
+  reference      String?       @db.VarChar(200)
+  note           String        @default("") @db.VarChar(1000)
+  confirmedAt    DateTime?     @db.Timestamptz(3)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@index([invoiceId, status])
+  @@index([recordedById])
+  @@index([status, confirmedAt])
+}
+
+enum ListingModerationStatus {
+  pending
+  approved
+  rejected
+}
+
+enum LandlordStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum ListingStatus {
+  DRAFT
+  PENDING_REVIEW
+  PUBLISHED
+  REJECTED
+  HIDDEN
+  EXPIRED
+}
+
+model LandlordProfile {
+  userId       String         @id @db.Uuid
+  user         User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  displayName  String         @db.VarChar(200)
+  bio          String         @default("") @db.VarChar(2000)
+  publicPhone  String?        @db.VarChar(30)
+  status       LandlordStatus @default(PENDING)
+  statusReason String         @default("") @db.VarChar(2000)
+  version      Int            @default(1)
+  createdAt    DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime       @updatedAt @db.Timestamptz(3)
+
+  @@index([status, createdAt])
+}
+
+// Publication content is a reviewed snapshot, independent of room operations.
+model RoomListing {
+  inquiries    Inquiry[]
+  viewings     Viewing[]
+  reports      ViolationReport[]
+  id           String            @id @default(uuid()) @db.Uuid
+  roomId       String            @db.Uuid
+  room         Room              @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  title        String            @db.VarChar(200)
+  description  String            @default("") @db.VarChar(5000)
+  price        Decimal           @db.Decimal(18, 2)
+  address      String            @db.VarChar(500)
+  area         Decimal           @db.Decimal(10, 2)
+  images       String[]          @default([])
+  amenities    String[]          @default([])
+  status       ListingStatus     @default(DRAFT)
+  version      Int               @default(1)
+  submittedAt  DateTime?         @db.Timestamptz(3)
+  publishedAt  DateTime?         @db.Timestamptz(3)
+  expiresAt    DateTime?         @db.Timestamptz(3)
+  decisionNote String            @default("") @db.VarChar(2000)
+  legacyKey    String?           @unique @db.VarChar(100)
+  createdAt    DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime          @updatedAt @db.Timestamptz(3)
+  decisions    ListingDecision[]
+
+  @@unique([id, roomId])
+  @@index([roomId, createdAt])
+  @@index([status, publishedAt, id])
+  @@index([price])
+}
+
+model HostApplicationDocument {
+  applicationId String          @id @db.Uuid
+  application   HostApplication @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  name          String          @db.VarChar(150)
+  content       Bytes
+}
+
+model ListingDecision {
+  id        String        @id @default(uuid()) @db.Uuid
+  listingId String        @db.Uuid
+  listing   RoomListing   @relation(fields: [listingId], references: [id], onDelete: Restrict)
+  actorId   String        @db.Uuid
+  actor     User          @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  version   Int
+  status    ListingStatus
+  reason    String        @db.VarChar(2000)
+  snapshot  Json
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@index([listingId, createdAt])
+}
+
+enum CampaignKind {
+  ADVERTISEMENT
+  PROMOTION
+}
+
+enum CampaignDiscountType {
+  PERCENT
+  FIXED
+}
+
+enum CampaignStatus {
+  DRAFT
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  PAUSED
+  HIDDEN
+}
+
+model Campaign {
+  id                     String                @id @default(uuid()) @db.Uuid
+  ownerId                String                @db.Uuid
+  owner                  User                  @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  propertyId             String                @db.Uuid
+  property               Property              @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  roomId                 String?               @db.Uuid
+  room                   Room?                 @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  kind                   CampaignKind
+  title                  String                @db.VarChar(200)
+  description            String                @db.VarChar(2000)
+  conditions             String                @default("") @db.VarChar(2000)
+  startsAt               DateTime              @db.Timestamptz(3)
+  endsAt                 DateTime              @db.Timestamptz(3)
+  discountType           CampaignDiscountType?
+  discountValue          Decimal?              @db.Decimal(18, 2)
+  status                 CampaignStatus        @default(DRAFT)
+  version                Int                   @default(1)
+  approvedVersion        Int?
+  decisionReason         String                @default("") @db.VarChar(2000)
+  createdAt              DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime              @updatedAt @db.Timestamptz(3)
+  applications           PromotionApplication[]
+
+  @@index([ownerId, status, updatedAt])
+  @@index([propertyId, roomId, status, endsAt])
+  @@index([status, updatedAt])
+}
+
+// Selected at inquiry, verified at reservation, and frozen when the contract is created.
+model PromotionApplication {
+  id                     String     @id @default(uuid()) @db.Uuid
+  inquiryId              String     @unique @db.Uuid
+  inquiry                Inquiry    @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+  campaignId             String     @db.Uuid
+  campaign               Campaign   @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  approvedVersion        Int
+  title                  String     @db.VarChar(200)
+  originalRent           Decimal    @db.Decimal(18, 2)
+  discountAmount         Decimal    @db.Decimal(18, 2)
+  acceptedListingVersion Int?
+  contractId             String?    @unique @db.Uuid
+  contract               Contract?  @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  period                 String?    @db.VarChar(7)
+  committedAt            DateTime?  @db.Timestamptz(3)
+  createdAt              DateTime   @default(now()) @db.Timestamptz(3)
+  invoicePromotion       InvoicePromotion?
+
+  @@index([campaignId])
+}
+
+model InvoicePromotion {
+  invoiceId              String               @id @db.Uuid
+  invoice                Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  applicationId          String               @unique @db.Uuid
+  application            PromotionApplication @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  originalRent           Decimal              @db.Decimal(18, 2)
+  discountAmount         Decimal              @db.Decimal(18, 2)
+  createdAt              DateTime             @default(now()) @db.Timestamptz(3)
+}
+
+enum ReferralProgramStatus {
+  DRAFT
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  PAUSED
+  HIDDEN
+}
+
+enum ReferralRateType {
+  FIXED
+  PERCENT
+}
+
+enum ReferralStatus {
+  AWAITING_CONTRACT
+  AWAITING_PAYMENT
+  ELIGIBLE
+  CANCELLED
+  PAID
+}
+
+model ReferralProgram {
+  id              String @id @default(uuid()) @db.Uuid
+  ownerId         String @db.Uuid
+  owner           User @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  propertyId      String @db.Uuid
+  property        Property @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  roomId          String? @db.Uuid
+  room            Room? @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  title           String @db.VarChar(200)
+  conditions      String @db.VarChar(2000)
+  rateType        ReferralRateType
+  rateValue       Decimal @db.Decimal(18, 2)
+  startsAt        DateTime @db.Timestamptz(3)
+  endsAt          DateTime @db.Timestamptz(3)
+  status          ReferralProgramStatus @default(DRAFT)
+  version         Int @default(1)
+  approvedVersion Int?
+  reason          String @default("") @db.VarChar(2000)
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @db.Timestamptz(3)
+  codes           ReferralCode[]
+  referrals       Referral[]
+
+  @@index([ownerId, status, updatedAt])
+  @@index([propertyId, roomId, status, endsAt])
+  @@index([status, updatedAt])
+}
+
+model ReferralCode {
+  id               String @id @default(uuid()) @db.Uuid
+  programId        String @db.Uuid
+  program          ReferralProgram @relation(fields: [programId], references: [id], onDelete: Restrict)
+  referrerTenantId String @db.Uuid
+  referrer         Tenant @relation(fields: [referrerTenantId], references: [id], onDelete: Restrict)
+  code             String @unique @db.VarChar(32)
+  revokedAt        DateTime? @db.Timestamptz(3)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  referrals        Referral[]
+
+  @@unique([id, programId, referrerTenantId])
+  @@index([referrerTenantId])
+}
+
+model Referral {
+  id                 String @id @default(uuid()) @db.Uuid
+  programId          String @db.Uuid
+  program            ReferralProgram @relation(fields: [programId], references: [id], onDelete: Restrict)
+  codeId             String @db.Uuid
+  code               ReferralCode @relation(fields: [codeId, programId, referrerTenantId], references: [id, programId, referrerTenantId], onDelete: Restrict)
+  ownerId            String @db.Uuid
+  referrerTenantId   String @db.Uuid
+  referrer           Tenant @relation("ReferralReferrer", fields: [referrerTenantId], references: [id], onDelete: Restrict)
+  referredTenantId   String @db.Uuid
+  referred           Tenant @relation("ReferralRenter", fields: [referredTenantId], references: [id], onDelete: Restrict)
+  inquiryId          String @unique @db.Uuid
+  inquiry            Inquiry @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+  contractId         String? @unique @db.Uuid
+  contract           Contract? @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  invoiceId          String? @unique @db.Uuid
+  invoice            Invoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  paymentId          String? @unique @db.Uuid
+  payment            Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  approvedVersion    Int
+  title              String @db.VarChar(200)
+  rateType           ReferralRateType
+  rateValue          Decimal @db.Decimal(18, 2)
+  rentBasis          Decimal? @db.Decimal(18, 2)
+  amount             Decimal? @db.Decimal(18, 2)
+  status             ReferralStatus @default(AWAITING_CONTRACT)
+  reviewRequired     Boolean @default(false)
+  version            Int @default(1)
+  committedAt        DateTime? @db.Timestamptz(3)
+  eligibleAt         DateTime? @db.Timestamptz(3)
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @db.Timestamptz(3)
+  payout             ReferralPayout?
+
+  @@index([ownerId, status, updatedAt])
+  @@index([referrerTenantId, createdAt])
+  @@index([reviewRequired, updatedAt])
+}
+
+model ReferralPayout {
+  referralId    String @id @db.Uuid
+  referral      Referral @relation(fields: [referralId], references: [id], onDelete: Restrict)
+  recordedById  String @db.Uuid
+  recordedBy    User @relation(fields: [recordedById], references: [id], onDelete: Restrict)
+  idempotencyKey String @db.VarChar(100)
+  amount        Decimal @db.Decimal(18, 2)
+  method        PaymentMethod
+  paidOn        DateTime @db.Date
+  reference     String @db.VarChar(200)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([recordedById, idempotencyKey])
+  @@unique([recordedById, method, reference])
+}
+
+model RoomImage {
+  id        String      @id @default(uuid()) @db.Uuid
+  roomId    String      @db.Uuid
+  room      Room        @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  assetId   String?     @db.Uuid
+  asset     MediaAsset? @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  url       String      @db.VarChar(2048)
+  position  Int
+  createdAt DateTime    @default(now()) @db.Timestamptz(3)
+
+  @@unique([roomId, position])
+  @@unique([roomId, url])
+  @@index([assetId])
+}
+
+model TenantInvitation {
+  id        String   @id @default(uuid()) @db.Uuid
+  codeHash  String   @unique @db.Char(64)
+  roomId    String   @db.Uuid
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  ownerId   String   @db.Uuid
+  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  tenantId  String?  @db.Uuid
+  tenant    Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  status    String   @default("open")
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  tenancy   Tenancy?
+
+  @@index([roomId, createdAt])
+}
+
+model Tenancy {
+  signingRecords ContractSigningRecord[]
+  contractHandovers ContractHandover[]
+  id           String            @id @default(uuid()) @db.Uuid
+  roomId       String            @db.Uuid
+  room         Room              @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  tenantId     String            @db.Uuid
+  tenant       Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  invitationId String?           @unique @db.Uuid
+  invitation   TenantInvitation? @relation(fields: [invitationId], references: [id], onDelete: Restrict)
+  startedAt    DateTime          @default(now()) @db.Timestamptz(3)
+  endedAt      DateTime?         @db.Timestamptz(3)
+
+  @@index([roomId, endedAt])
+  @@unique([id, roomId, tenantId])
+}
+
+enum ContractChangeKind {
+  TERMS
+  RENEWAL
+  TERMINATION
+}
+
+enum ContractChangeStatus {
+  PENDING
+  ACCEPTED
+  APPLIED
+  REJECTED
+  WITHDRAWN
+  CANCELLED
+}
+
+enum ContractParty {
+  HOST
+  TENANT
+}
+
+enum ContractHandoverKind {
+  CHECK_IN
+  CHECK_OUT
+}
+
+enum ContractHandoverDecision {
+  CONFIRMED
+  DISPUTED
+}
+
+model ContractVersion {
+  signingRecords ContractSigningRecord[]
+  id            String   @id @default(uuid()) @db.Uuid
+  contractId    String   @db.Uuid
+  contract      Contract @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  ownerId       String   @db.Uuid
+  owner         User     @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  number        Int
+  content       Json
+  contentHash   String   @db.VarChar(64)
+  publishedAt   DateTime @default(now()) @db.Timestamptz(3)
+  receipts      ContractVersionReceipt[]
+  changeRequests ContractChangeRequest[]
+  handovers     ContractHandover[]
+
+  @@unique([contractId, number])
+  @@unique([id, contractId])
+}
+
+model ContractVersionReceipt {
+  versionId  String          @id @db.Uuid
+  contractId String          @db.Uuid
+  tenantId   String          @db.Uuid
+  actorId    String          @db.Uuid
+  version    ContractVersion @relation(fields: [versionId, contractId], references: [id, contractId], onDelete: Restrict)
+  contract   Contract        @relation(fields: [contractId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  tenant     Tenant          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  actor      User            @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  receivedAt DateTime        @default(now()) @db.Timestamptz(3)
+}
+
+model ContractChangeRequest {
+  id             String               @id @default(uuid()) @db.Uuid
+  contractId     String               @db.Uuid
+  contract       Contract             @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  baseVersionId  String               @db.Uuid
+  baseVersion    ContractVersion      @relation(fields: [baseVersionId, contractId], references: [id, contractId], onDelete: Restrict)
+  proposedById   String               @db.Uuid
+  proposer       User                 @relation("ContractChangeProposer", fields: [proposedById], references: [id], onDelete: Restrict)
+  proposedBy     ContractParty
+  kind           ContractChangeKind
+  proposal       Json
+  requestKey     String               @db.VarChar(100)
+  status         ContractChangeStatus @default(PENDING)
+  revision       Int                  @default(1)
+  decidedById    String?              @db.Uuid
+  reviewer       User?                @relation("ContractChangeReviewer", fields: [decidedById], references: [id], onDelete: Restrict)
+  decisionNote   String?              @db.VarChar(1000)
+  documentRef    String?              @db.VarChar(200)
+  decidedAt      DateTime?            @db.Timestamptz(3)
+  appliedAt      DateTime?            @db.Timestamptz(3)
+  createdAt      DateTime             @default(now()) @db.Timestamptz(3)
+  handovers      ContractHandover[]
+
+  @@unique([contractId, requestKey])
+  @@unique([id, contractId])
+  @@index([contractId, createdAt])
+}
+
+model ContractHandover {
+  id            String                @id @default(uuid()) @db.Uuid
+  contractId    String                @db.Uuid
+  roomId        String                @db.Uuid
+  tenantId      String                @db.Uuid
+  contract      Contract              @relation(fields: [contractId, roomId, tenantId], references: [id, roomId, tenantId], onDelete: Restrict)
+  tenancyId     String                @db.Uuid
+  tenancy       Tenancy               @relation(fields: [tenancyId, roomId, tenantId], references: [id, roomId, tenantId], onDelete: Restrict)
+  versionId     String                @db.Uuid
+  version       ContractVersion       @relation(fields: [versionId, contractId], references: [id, contractId], onDelete: Restrict)
+  changeId      String?               @db.Uuid
+  change        ContractChangeRequest? @relation(fields: [changeId, contractId], references: [id, contractId], onDelete: Restrict)
+  createdById   String                @db.Uuid
+  actor         User                  @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  kind          ContractHandoverKind
+  number        Int
+  actualOn      DateTime              @db.Date
+  condition     String                @db.VarChar(2000)
+  items         Json
+  keys          String                @db.VarChar(500)
+  electricity   Decimal               @db.Decimal(14, 3)
+  water         Decimal               @db.Decimal(14, 3)
+  requestKey    String                @db.VarChar(100)
+  createdAt     DateTime              @default(now()) @db.Timestamptz(3)
+  confirmations ContractHandoverConfirmation[]
+
+  @@unique([contractId, requestKey])
+  @@unique([contractId, kind, number])
+}
+
+model ContractHandoverConfirmation {
+  handoverId String                    @db.Uuid
+  handover   ContractHandover          @relation(fields: [handoverId], references: [id], onDelete: Restrict)
+  party      ContractParty
+  actorId    String                    @db.Uuid
+  actor      User                      @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  decision   ContractHandoverDecision
+  note       String                    @default("") @db.VarChar(1000)
+  createdAt  DateTime                  @default(now()) @db.Timestamptz(3)
+
+  @@id([handoverId, party])
+}
+
+model TenancyDepartureRequest {
+  id                String    @id @default(uuid()) @db.Uuid
+  roomId            String    @db.Uuid
+  room              Room      @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  requesterTenantId String    @db.Uuid
+  requesterTenant   Tenant    @relation("DepartureRequestRequester", fields: [requesterTenantId], references: [id], onDelete: Restrict)
+  departingTenantId String    @db.Uuid
+  departingTenant   Tenant    @relation("DepartureRequestDepartingTenant", fields: [departingTenantId], references: [id], onDelete: Restrict)
+  reason            String    @default("") @db.VarChar(1000)
+  status            String    @default("pending") @db.VarChar(20)
+  reviewedById      String?   @db.Uuid
+  reviewer          User?     @relation("DepartureRequestReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reviewedAt        DateTime? @db.Timestamptz(3)
+  decisionNote      String?   @db.VarChar(1000)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([roomId, status, createdAt])
+  @@index([requesterTenantId, status, createdAt])
+  @@index([departingTenantId, status])
+  @@index([reviewedById])
+}
+
+// Review only. In the five existing models add the back-relations listed in
+// 6A24B3_DESIGN_REVIEW.md. Neither this file nor schema-after.prisma is live.
+
+enum ContractSigningDecision {
+  CONFIRMED
+  DISPUTED
+}
+
+model ContractSigningRecord {
+  id                String    @id @default(uuid()) @db.Uuid
+  contractId        String    @db.Uuid
+  roomId            String    @db.Uuid
+  tenantId          String    @db.Uuid
+  tenancyId         String    @db.Uuid
+  ownerId           String    @db.Uuid
+  respondentId      String    @db.Uuid
+  versionId         String?   @db.Uuid
+  versionHash       String?   @db.VarChar(64)
+  previousRecordId  String?   @db.Uuid
+  revision          Int
+  requestKey        String    @db.Uuid
+  requestHash       String    @db.VarChar(64)
+  signedOn          DateTime  @db.Date
+  signedStartOn     DateTime  @db.Date
+  signedEndOn       DateTime? @db.Date
+  recordedAt        DateTime  @default(now()) @db.Timestamptz(3)
+  reference         String?   @db.VarChar(200)
+  note              String    @default("") @db.VarChar(1000)
+  supersedeReason   String?   @db.VarChar(1000)
+  snapshot          Json
+  snapshotHash      String    @db.VarChar(64)
+  declarationHash   String    @db.VarChar(64)
+  documentSha256    String?   @db.VarChar(64)
+
+  contract     Contract                  @relation(fields: [contractId, roomId, tenantId], references: [id, roomId, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  tenancy      Tenancy                   @relation(fields: [tenancyId, roomId, tenantId], references: [id, roomId, tenantId], onDelete: Restrict, onUpdate: Restrict)
+  tenant       Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  version      ContractVersion?          @relation(fields: [versionId, contractId], references: [id, contractId], onDelete: Restrict, onUpdate: Restrict)
+  owner        User                      @relation("SigningOwner", fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  respondent   User                      @relation("SigningRespondent", fields: [respondentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  previous     ContractSigningRecord?     @relation("SigningRevision", fields: [previousRecordId, contractId], references: [id, contractId], onDelete: Restrict, onUpdate: Restrict)
+  revisions    ContractSigningRecord[]    @relation("SigningRevision")
+  response     ContractSigningResponse?
+  document     ContractSigningDocument?
+
+  @@unique([contractId, revision], map: "nv01_current_revision")
+  @@unique([contractId, ownerId, requestKey], map: "nv01_request_key")
+  @@unique([id, contractId], map: "nv01_record_contract")
+  @@unique([id, tenantId, respondentId, declarationHash], map: "nv01_record_response_scope")
+  @@index([previousRecordId, contractId], map: "nv01_previous_idx")
+  @@index([versionId, contractId], map: "nv01_version_idx")
+  @@index([tenancyId, roomId, tenantId], map: "nv01_tenancy_idx")
+  @@index([ownerId, recordedAt], map: "nv01_owner_idx")
+  @@index([respondentId, recordedAt], map: "nv01_respondent_idx")
+  @@index([tenantId, recordedAt], map: "nv01_tenant_idx")
+}
+
+model ContractSigningResponse {
+  recordId    String                  @id @db.Uuid
+  tenantId    String                  @db.Uuid
+  actorId     String                  @db.Uuid
+  recordHash  String                  @db.VarChar(64)
+  decision    ContractSigningDecision
+  reason      String?                 @db.VarChar(1000)
+  respondedAt DateTime                @default(now()) @db.Timestamptz(3)
+
+  record ContractSigningRecord @relation(fields: [recordId, tenantId, actorId, recordHash], references: [id, tenantId, respondentId, declarationHash], onDelete: Restrict, onUpdate: Restrict, map: "nv01_response_record_fkey")
+
+  @@unique([recordId, tenantId, actorId, recordHash], map: "nv01_response_relation")
+}
+
+model ContractSigningDocument {
+  recordId   String   @id @db.Uuid
+  storageKey String   @unique(map: "nv01_document_storage_key") @db.Uuid
+  mimeType   String   @db.VarChar(32)
+  byteSize   Int
+  sha256     String   @db.VarChar(64)
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  record ContractSigningRecord @relation(fields: [recordId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+}
+
+model RequestReplay {
+  actorId        String   @db.Uuid
+  operation      String   @db.VarChar(60)
+  key            String   @db.Uuid
+  requestHash    String   @db.VarChar(64)
+  hashKeyVersion Int
+  resourceId     String   @db.Uuid
+  httpStatus     Int      @db.SmallInt
+  completedAt    DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt      DateTime @db.Timestamptz(3)
+
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([actorId, operation, key], map: "di01_actor_operation_key")
+  @@index([expiresAt], map: "di01_expiry_idx")
+}

@@ -1,8 +1,7 @@
 import {
   router,
   useLocalSearchParams } from 'expo-router';
-import { useMemo,
-  useState } from 'react';
+import { useMemo } from 'react';
 import { Pressable,
   ScrollView,
   StyleSheet,
@@ -25,12 +24,12 @@ const FILTERS: { id: 'all' | RoomStatus; label: string }[] = [
 ];
 
 export default function RoomsScreen() {
-  const { filter: initialFilter, propertyId } = useLocalSearchParams<{ filter?: string; propertyId?: string }>();
+  const { filter: requestedFilter, propertyId, mode, kind } = useLocalSearchParams<{
+    filter?: string; propertyId?: string; mode?: string; kind?: string;
+  }>();
   const store = useRental();
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]['id']>(
-    (initialFilter as any) || 'all'
-  );
-  const [typeFilter, setTypeFilter] = useState<'all' | 'standard' | 'premium'>('all');
+  const filter = FILTERS.find(item => item.id === requestedFilter)?.id ?? 'all';
+  const typeFilter = kind === 'standard' || kind === 'premium' ? kind : 'all';
 
   const muted = useThemeColor({}, 'muted');
   const tint = useThemeColor({}, 'tint');
@@ -51,15 +50,21 @@ export default function RoomsScreen() {
     [filter, typeFilter, propertyId, store.rooms, store.properties]
   );
 
-  const handleTypeChange = (type: 'all' | 'standard' | 'premium') => setTypeFilter(type);
-
   if (store.userRole !== 'host') return <Text style={{padding:24}}>Chỉ chủ trọ được truy cập mục này.</Text>;
+
+  const scopedRooms = propertyId ? store.rooms.filter(room => room.propertyId === propertyId) : store.rooms;
+  const occupied = scopedRooms.filter(room => room.status === 'occupied').length;
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
-      <Text style={{ fontSize: 28, fontWeight: '800' }}>Góc nhỏ, tổ ấm lớn</Text>
-      <Text style={{ color: muted }}>Khám phá và quản lý từng không gian sống.</Text>
-      {propertyId && <PrimaryButton title={`Khu ${store.properties.find(p => p.id === propertyId)?.name ?? ''} · Xem tất cả khu`} tone="ghost" onPress={() => router.replace('/rooms')}/>}
+      <Text style={{ fontSize: 28, fontWeight: '800' }}>{mode === 'occupancy' ? 'Thống kê tình trạng phòng' : 'Quản lý phòng trọ'}</Text>
+      {mode === 'occupancy' ? <Card>
+        <Text>{scopedRooms.length ? Math.round(100 * occupied / scopedRooms.length) : 0}% lấp đầy · {occupied}/{scopedRooms.length} phòng đang thuê</Text>
+        {FILTERS.filter(item => item.id !== 'all').map(item => <Text key={item.id}>
+          {item.label} · {scopedRooms.filter(room => room.status === item.id).length} phòng
+        </Text>)}
+      </Card> : null}
+      {propertyId ? <PrimaryButton title={`${store.properties.find(p => p.id === propertyId)?.name ?? 'Khu trọ đã chọn'} · Xem tất cả khu`} tone="ghost" onPress={() => router.setParams({ propertyId: '' })}/> : null}
       {store.userRole === 'host' && (
         <PrimaryButton title="Thêm phòng mới" onPress={() => router.push('/room/new')} />
       )}
@@ -71,7 +76,7 @@ export default function RoomsScreen() {
         {(['all', 'standard', 'premium'] as const).map((t) => (
           <Pressable
             key={t}
-            onPress={() => handleTypeChange(t)}
+            onPress={() => router.setParams({ kind: t })}
             style={[
               styles.typeChip,
               {
@@ -93,7 +98,7 @@ export default function RoomsScreen() {
           return (
             <Pressable
               key={item.id}
-              onPress={() => setFilter(item.id)}
+              onPress={() => router.setParams({ filter: item.id })}
               style={[
                 styles.chip,
                 { borderColor: border, backgroundColor: active ? tint : chip },
@@ -104,13 +109,17 @@ export default function RoomsScreen() {
         })}
       </ScrollView>
 
+      {!rooms.length ? <Text style={{ color: muted }} accessibilityRole={store.dataError ? 'alert' : undefined}>{store.dataLoading
+        ? 'Đang tải danh sách phòng…' : store.dataError || 'Chưa có phòng phù hợp.'}</Text> : null}
+      {!!store.dataError && <PrimaryButton title="Thử lại" tone="ghost" disabled={store.dataLoading}
+        onPress={() => void store.refresh().catch(() => {})} />}
       {rooms.map((room) => {
         const contract = store.activeContractForRoom(room.id);
         const tenant = contract ? store.tenantById(contract.tenantId) : undefined;
         const showTenant = store.userRole === 'host';
 
         return (
-          <Pressable key={room.id} onPress={() => router.push({ pathname: '/room/[id]', params: { id: room.id } })}>
+          <Pressable key={room.id} onPress={() => router.navigate({ pathname: '/room/[id]', params: { id: room.id } })}>
             <Card style={{ borderLeftWidth: 4, borderLeftColor: room.type === 'premium' ? accent : tint }}>
               <View style={styles.head}>
                 <View style={{ backgroundColor: 'transparent' }}>

@@ -10,6 +10,7 @@ import { Text,
   TextInput,
 } from '@/components/Themed';
 import { Card, PrimaryButton } from '@/components/ui';
+import { useBackendFeatures } from '@/components/FeatureAccess';
 import { useRental } from '@/context/RentalContext';
 import { backendUrl } from '@/lib/backend';
 import type { User, Room } from '@/lib/types';
@@ -18,6 +19,7 @@ import { router } from 'expo-router';
 
 export default function Admin() {
   const s = useRental();
+  const rentalMode = useBackendFeatures()?.roomRentalBilling === true;
   const { refreshUsers } = s;
   const allowed = s.currentUser?.role === 'admin';
   const [section, setSection] = useState<'users'|'rooms'>('users');
@@ -59,7 +61,7 @@ export default function Admin() {
     ListHeaderComponent={<View style={{gap:16}}>
       <Text style={{fontSize:26,fontWeight:'bold'}}>Quản trị hệ thống</Text>
       <Text>{backendUrl?'Dữ liệu trên máy chủ':'Chế độ demo • Dữ liệu trên thiết bị'}</Text>
-      <Card><Text>Tài khoản: {s.adminUsers.length} · Đã khóa: {s.adminUsers.filter(u=>u.disabled).length}</Text><Text>Khu trọ: {s.properties.length} · Phòng: {s.rooms.length}</Text><Text>Tin hiển thị: {s.rooms.filter(r=>r.listed).length}</Text><Text>Hợp đồng đang thuê: {s.contracts.filter(c=>c.active).length}</Text><Text>Hóa đơn chưa thanh toán: {s.invoices.filter(i=>i.status!=='paid').length}</Text></Card>
+      <Card><Text>Tài khoản: {s.adminUsers.length} · Đã khóa: {s.adminUsers.filter(u=>u.disabled).length}</Text><Text>Khu trọ: {s.properties.length} · Phòng: {s.rooms.length}</Text><Text>Tin hiển thị: {s.rooms.filter(r=>r.listed).length}</Text>{!rentalMode && <Text>Hợp đồng đang thuê: {s.contracts.filter(c=>c.active).length}</Text>}<Text>Hóa đơn chưa thanh toán: {s.invoices.filter(i=>i.status!=='paid').length}</Text></Card>
       <Text>Quyền quản trị: xem tổng quan, khóa/mở khóa tài khoản và kiểm duyệt hiển thị bài đăng.</Text>
       <PrimaryButton title="Kiểm duyệt báo cáo và đánh giá" tone="ghost" onPress={() => router.push('/admin/moderation')} />
       <PrimaryButton title={loading?'Đang tải…':'Tải lại dữ liệu'} disabled={busy||loading} tone="ghost" onPress={()=>void reload()}/>

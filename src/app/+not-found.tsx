@@ -5,15 +5,18 @@ import { StyleSheet,
 } from 'react-native';
 
 import { Text, View } from '@/components/Themed';
+import { useRental } from '@/context/RentalContext';
+import { marketplaceEnabled } from '@/lib/marketplace';
 
 export default function NotFoundScreen() {
+  const signedIn = !!useRental().currentUser;
   return (
     <>
       <Stack.Screen options={{ title: 'Không tìm thấy' }} />
       <View style={styles.container}>
         <Text style={styles.title}>Màn hình này không tồn tại.</Text>
-        <Link href="/" style={styles.link}>
-          <Text style={styles.linkText}>Về tổng quan</Text>
+        <Link replace href={signedIn ? '/(tabs)' : marketplaceEnabled ? '/find-room' : '/auth/login'} style={styles.link}>
+          <Text style={styles.linkText}>{signedIn ? 'Về trang chủ' : marketplaceEnabled ? 'Tìm phòng' : 'Về đăng nhập'}</Text>
         </Link>
       </View>
     </>

@@ -43,3 +43,5 @@ body { margin: 0; min-width: 320px; min-height: 100vh; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
+button.danger { background: #b42318; border-color: #b42318; color: #fff; }
+button.danger-outline { background: #fff; border: 1px solid #b42318; color: #9c221a; }

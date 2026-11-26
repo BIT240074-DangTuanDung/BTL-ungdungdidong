@@ -1,5 +1,5 @@
-import tseslint from "typescript-eslint";
-export default tseslint.config(
+import { config, configs } from "typescript-eslint";
+export default config(
   {
     ignores: [
       "node_modules/**",
@@ -8,7 +8,7 @@ export default tseslint.config(
       "prisma/**",
     ],
   },
-  ...tseslint.configs.recommended,
+  ...configs.recommended,
   {
     files: ["**/*.ts"],
     rules: {

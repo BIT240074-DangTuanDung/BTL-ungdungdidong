@@ -1,6 +1,6 @@
 import type { ImageSourcePropType } from 'react-native';
 
-import { roomImageSource } from '@/lib/backend';
+import { backendUrl, roomImageSource } from '@/lib/backend';
 import type { Room } from '@/lib/types';
 
 export const demoRoomPhotos = {
@@ -16,9 +16,8 @@ export function getRoomPhoto(room?: Pick<Room, 'id' | 'type' | 'images'>) {
   if (uploadedPhoto) {
     return { source: roomImageSource(uploadedPhoto), isIllustration: false };
   }
+  if (backendUrl) return undefined;
 
-  // Keep empty listings visually complete, but every sample is labeled as
-  // an illustration until an owner uploads a real photo.
   const roomNumber = Number(room.id.match(/\d+$/)?.[0] ?? 0);
   const source = room.type === 'premium'
     ? demoRoomPhotos.premium

@@ -45,6 +45,8 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
+    "typecheck": "npm run typecheck:mobile && npm --prefix backend run typecheck",
+    "typecheck:mobile": "tsc --noEmit -p tsconfig.json",
     "mock-api": "npx json-server --watch db.json --port 3000 --host 0.0.0.0"
   },
   "private": true

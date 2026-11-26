@@ -9,6 +9,7 @@ import { Text, TextInput } from './Themed';
 import { Card, PrimaryButton } from './ui';
 import type { Room } from '@/lib/types';
 import { BackendError, list, request } from '@/lib/backend';
+import { useSaveAction } from '@/hooks/useSaveAction';
 
 type Resident = { tenant: { id: string; fullName: string } };
 type DepartureRequest = { id: string; roomId: string; departingTenantId: string; status: string; decisionNote?: string | null; departingTenant: { fullName: string }; room: { code: string } };
@@ -20,10 +21,10 @@ export function TenantDepartureRequest({ room, tenantId }: { room: Room; tenantI
   const [selected, setSelected] = useState('');
   const [reason, setReason] = useState('');
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [authorized, setAuthorized] = useState(true);
+  const { saving: busy, save } = useSaveAction(setError);
 
   const reload = useCallback(async () => {
     setError('');
@@ -47,15 +48,14 @@ export function TenantDepartureRequest({ room, tenantId }: { room: Room; tenantI
   if (!authorized) return null;
 
   const activeRequest = requests.find(item => item.departingTenantId === selected && item.status === 'pending');
-  async function submit() {
-    if (!selected || busy || activeRequest) return;
-    setBusy(true); setError(''); setMessage('');
-    try {
+  function submit() {
+    if (!selected || activeRequest) return;
+    return save(async () => {
+      setError(''); setMessage('');
       await request(`/v1/tenancies/rooms/${room.id}/departure-requests`, 'POST', { departingTenantId: selected, reason: reason.trim() });
       setMessage('Đã gửi yêu cầu. Chủ trọ sẽ xác nhận trước khi cập nhật danh sách người ở.');
       setReason(''); await reload();
-    } catch (e) { setError(e instanceof Error ? e.message : 'Chưa gửi được yêu cầu.'); }
-    finally { setBusy(false); }
+    });
   }
 
   return <Card>
@@ -70,7 +70,7 @@ export function TenantDepartureRequest({ room, tenantId }: { room: Room; tenantI
         <TextInput value={reason} onChangeText={setReason} placeholder="Ghi chú thêm (không bắt buộc)" placeholderTextColor="#687385" multiline style={{ minHeight: 72, borderWidth: 1, borderColor: '#D5E0ED', borderRadius: 10, padding: 12, color: '#17243B', textAlignVertical: 'top' }} />
         <PrimaryButton title={busy ? 'Đang gửi…' : activeRequest ? 'Yêu cầu đang chờ xác nhận' : 'Gửi yêu cầu chuyển đi'} disabled={busy || !selected || !!activeRequest} onPress={() => void submit()} />
       </>}
-      {requests.map(item => <Text key={item.id} style={{ color: item.status === 'accepted' ? '#16804A' : undefined }}>{item.departingTenant.fullName}: {statusLabels[item.status] ?? item.status}{item.decisionNote ? ` · ${item.decisionNote}` : ''}</Text>)}
+      {requests.map(item => <Text key={item.id} style={{ color: item.status === 'accepted' ? '#16804A' : undefined }}>{item.departingTenant.fullName}: {statusLabels[item.status] ?? 'Chưa rõ trạng thái'}{item.decisionNote ? ` · ${item.decisionNote}` : ''}</Text>)}
       {!loading && <PrimaryButton title="Tải lại trạng thái" tone="ghost" disabled={busy} onPress={() => { setLoading(true); void reload(); }} />}
       {message ? <Text accessibilityLiveRegion="polite" style={{ color: '#16804A' }}>{message}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: '#B42318' }}>{error}</Text> : null}

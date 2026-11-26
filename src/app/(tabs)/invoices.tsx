@@ -1,5 +1,4 @@
-import {
-  router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { Pressable,
   ScrollView,
   StyleSheet,
@@ -12,12 +11,14 @@ import { calcInvoiceTotal, formatPeriod, formatVnd } from '@/lib/format';
 
 export default function InvoicesScreen() {
   const store = useRental();
+  const { roomId } = useLocalSearchParams<{ roomId?: string }>();
   const { userRole, currentTenantId } = store;
+  const tenantId = store.currentUser?.tenantId ?? currentTenantId;
   const muted = useThemeColor({}, 'muted');
 
   const filteredInvoices = store.invoices.filter((invoice) => {
     if (userRole === 'host') return true;
-    if (userRole === 'tenant') return invoice.tenantId === currentTenantId;
+    if (userRole === 'tenant') return !!tenantId && invoice.tenantId === tenantId && (!roomId || invoice.roomId === roomId);
     return false;
   });
 
@@ -26,6 +27,10 @@ export default function InvoicesScreen() {
       {userRole === 'host' && (
         <PrimaryButton title="Tạo hóa đơn tháng" onPress={() => router.push('/invoice/new')} />
       )}
+      {userRole === 'tenant' && roomId && <PrimaryButton title="Xem tất cả hóa đơn của tôi" tone="ghost"
+        onPress={() => router.setParams({ roomId: '' })} />}
+      {userRole === 'tenant' && !filteredInvoices.length && <Text>{store.dataLoading ? 'Đang tải hóa đơn…'
+        : store.dataError || 'Chưa có hóa đơn trong mục này.'}</Text>}
       {filteredInvoices.map((invoice) => {
         const room = store.roomById(invoice.roomId);
         const tenant = store.tenantById(invoice.tenantId);
@@ -33,7 +38,7 @@ export default function InvoicesScreen() {
         return (
           <Pressable
             key={invoice.id}
-            onPress={() => router.push({ pathname: '/invoice/[id]', params: { id: invoice.id } })}>
+            onPress={() => router.navigate({ pathname: '/invoice/[id]', params: { id: invoice.id } })}>
             <Card>
               <View style={styles.head}>
                 <Text style={styles.title}>

@@ -1,14 +1,8 @@
 import { Text } from '@/components/Themed';
-import {
-  Image,
-  View,
-} from 'react-native';
-import { demoRoomPhotos } from '@/lib/room-photos';
+import { View } from 'react-native';
 
-export function RoomIllustration({ type }: { type?: string }) {
-  return <View>
-    <Image source={type === 'premium' ? demoRoomPhotos.premium : demoRoomPhotos.standardTwo}
-      style={{ width: '100%', height: 190, borderRadius: 12 }} />
-    <Text style={{ color: '#364453', marginVertical: 4 }}>Ảnh minh họa · {type === 'premium' ? 'Phòng cao cấp' : 'Phòng thường'}</Text>
+export function RoomIllustration() {
+  return <View style={{ minHeight: 88, borderRadius: 12, padding: 16, justifyContent: 'center', alignItems: 'center', backgroundColor: '#EAF3FF' }}>
+    <Text style={{ color: '#364453' }}>Chủ trọ chưa đăng ảnh phòng.</Text>
   </View>;
 }

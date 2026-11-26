@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { Prisma, type PrismaClient } from '@prisma/client';
@@ -15,6 +16,8 @@ import { check } from '../utils/errors';
 import { id, money, pageQuery, paging } from '../validators';
 import { notify } from '../services/notifications';
 import { receivedByMonth } from '../services/revenue';
+import { bestPromotionForListing, campaignsEnabled, homeListingCampaigns, publicAdvertisement, publicCampaigns, publicPropertyScope } from '../services/campaigns';
+import { publicReferralPrograms, referralsEnabled } from '../services/referrals';
 
 const editBody = z
   .object({
@@ -23,6 +26,7 @@ const editBody = z
     price: money,
   })
   .strict();
+const listingSave = editBody.extend({ images: z.array(z.string().max(2048)).max(20).optional(), submit: z.boolean().default(false) });
 const versionBody = z.object({ version: z.number().int().positive() }).strict();
 const decisionBody = versionBody
   .extend({
@@ -30,6 +34,33 @@ const decisionBody = versionBody
     reason: z.string().trim().min(3).max(2000),
   })
   .strict();
+const listingDecisionTitles = {
+  PUBLISHED: 'Tin đăng đã được phê duyệt',
+  REJECTED: 'Tin đăng đã bị từ chối',
+  HIDDEN: 'Tin đăng đã bị ẩn',
+};
+
+const listingSort = z.enum(['newest', 'price_asc', 'price_desc']);
+const landlordDirectoryQuery = pageQuery.extend({ cursor: z.string().max(240).optional() });
+const landlordDirectoryCursor = z.object({ approvedAt: z.iso.datetime(), userId: id }).strict();
+
+function afterListing(cursor: string, scope: string, sort: z.infer<typeof listingSort>): Prisma.RoomListingWhereInput {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  } catch {
+    // Invalid tokens are handled by the same validation as a mismatched filter.
+  }
+  const parsed = z.object({ scope: z.literal(scope), id, key: sort === 'newest' ? z.iso.datetime() : money }).safeParse(payload);
+  check(parsed.success, 400, 'INVALID_CURSOR', 'Mốc phân trang không hợp lệ. Vui lòng tải lại từ đầu.');
+  const afterId = { id: { gt: parsed.data.id } };
+  if (sort === 'newest') {
+    const publishedAt = new Date(parsed.data.key);
+    return { OR: [{ publishedAt: { lt: publishedAt } }, { publishedAt, ...afterId }] };
+  }
+  const price = parsed.data.key;
+  return { OR: [{ price: sort === 'price_asc' ? { gt: price } : { lt: price } }, { price, ...afterId }] };
+}
 
 export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
   const r = Router();
@@ -55,13 +86,46 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
     res.json({ data });
   });
   r.get('/public/landlords', async (req, res) => {
-    const data = await db.landlordProfile.findMany({
-      where: { user: { properties: { some: { rooms: { some: { listings: { some: publishedListingScope() } } } } } } },
-      select: { userId: true, displayName: true },
-      orderBy: [{ displayName: 'asc' }, { userId: 'asc' }],
-      ...paging(pageQuery.parse(req.query)),
-    });
-    res.json({ data });
+    const { page, limit, cursor } = landlordDirectoryQuery.parse(req.query);
+    let after = Prisma.empty;
+    if (cursor) {
+      let value: unknown;
+      try {
+        value = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+      } catch {
+        // Malformed cursors receive the same response as other invalid cursors.
+      }
+      const parsed = landlordDirectoryCursor.safeParse(value);
+      check(parsed.success && page === 1, 400, 'INVALID_CURSOR', 'Mốc phân trang không hợp lệ. Vui lòng tải lại danh sách.');
+      const approvedAt = new Date(parsed.data.approvedAt);
+      after = Prisma.sql`WHERE "approvedAt" < ${approvedAt}
+        OR ("approvedAt" = ${approvedAt} AND "userId" > ${parsed.data.userId}::uuid)`;
+    }
+    // Profile edits also change updatedAt. Use the latest approval event instead.
+    const rows = await db.$queryRaw<{ userId: string; displayName: string; approvedAt: Date }[]>`
+      SELECT "userId", "displayName", "approvedAt"
+      FROM (
+        SELECT profile."userId", profile."displayName", COALESCE(approval."createdAt", profile."createdAt") AS "approvedAt"
+        FROM "LandlordProfile" profile
+        JOIN "User" account ON account.id = profile."userId"
+        LEFT JOIN LATERAL (
+          SELECT "createdAt" FROM "AuditLog"
+          WHERE "entityType" = 'LandlordProfile' AND "entityId" = profile."userId" AND action = 'landlord.APPROVED'
+          ORDER BY "createdAt" DESC LIMIT 1
+        ) approval ON true
+        WHERE profile.status = 'APPROVED' AND account.role = 'host' AND NOT account.disabled
+      ) directory
+      ${after}
+      ORDER BY "approvedAt" DESC, "userId" ASC
+      LIMIT ${limit + 1} OFFSET ${cursor ? 0 : (page - 1) * limit}
+    `;
+    const hasMore = rows.length > limit;
+    const visible = rows.slice(0, limit);
+    const last = visible.at(-1);
+    const nextCursor = hasMore && last
+      ? Buffer.from(JSON.stringify({ approvedAt: last.approvedAt, userId: last.userId })).toString('base64url')
+      : null;
+    res.json({ data: visible.map(({ userId, displayName }) => ({ userId, displayName })), pagination: { page, limit, hasMore, nextCursor } });
   });
   r.get('/public/landlords/:id/listings', async (req, res) => {
     const landlordId = id.parse(req.params.id);
@@ -78,17 +142,48 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
     });
     res.json({ data });
   });
+  r.get('/public/listing-campaigns', async (req, res) => {
+    res.json({ data: await homeListingCampaigns(db, new Date(), req.query.propertyAds === '1') });
+  });
+  r.get('/public/advertisements/:id', async (req, res) => {
+    const data = await publicAdvertisement(db, id.parse(req.params.id));
+    check(data, 404, 'ADVERTISEMENT_UNAVAILABLE', 'Quảng cáo đã ngừng hiển thị.');
+    res.json({ data });
+  });
+  r.get('/public/properties/:id', async (req, res) => {
+    const property = await db.property.findFirst({ where: { ...publicPropertyScope(), id: id.parse(req.params.id) },
+      select: { id: true, name: true, address: true, owner: { select: { landlordProfile: { select: { publicPhone: true } } } } } });
+    check(property, 404, 'NOT_FOUND', 'Khu trọ hiện chưa công khai.');
+    res.json({ data: { id: property.id, name: property.name, address: property.address,
+      publicPhone: property.owner.landlordProfile?.publicPhone ?? null } });
+  });
+  r.get('/public/properties/:id/reviews', async (req, res) => {
+    const propertyId = id.parse(req.params.id);
+    const q = pageQuery.parse(req.query);
+    const where = { hiddenAt: null, room: { propertyId, property: publicPropertyScope() } };
+    const [entries, summary] = await db.$transaction([
+      db.review.findMany({ where, ...paging(q), orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        select: { id: true, rating: true, comment: true } }),
+      db.review.aggregate({ where, _avg: { rating: true }, _count: true }),
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    res.json({ data: { entries, average: summary._avg.rating, count: summary._count, hasMore: q.page * q.limit < summary._count } });
+  });
+
   r.get('/public/listings', async (req, res) => {
     const q = pageQuery
       .extend({
         q: z.string().trim().max(100).optional(),
+        location: z.string().trim().max(200).optional(),
         minPrice: money.optional(),
         maxPrice: money.optional(),
         minArea: z.coerce.number().positive().optional(),
         maxArea: z.coerce.number().positive().optional(),
+        minOccupants: z.coerce.number().int().min(1).max(100).optional(),
         landlordId: id.optional(),
-        amenity: z.string().max(200).optional(),
-        sort: z.enum(['newest', 'price_asc', 'price_desc']).default('newest'),
+        propertyId: id.optional(),
+        amenity: z.string().trim().max(200).optional(),
+        sort: listingSort.default('newest'),
+        cursor: z.string().regex(/^[A-Za-z0-9_-]*$/).max(256).optional(),
       })
       .parse(req.query);
     check(
@@ -105,37 +200,65 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
       'INVALID_RANGE',
       'Khoảng diện tích không hợp lệ.',
     );
+    const keyword = { contains: q.q, mode: 'insensitive' as const };
     const where: Prisma.RoomListingWhereInput = {
       AND: [
         publishedListingScope(),
         {
+          address: q.location ? { contains: q.location, mode: 'insensitive' } : undefined,
           price: { gte: q.minPrice, lte: q.maxPrice },
           area: { gte: q.minArea, lte: q.maxArea },
-          ...(q.landlordId
-            ? { room: { property: { ownerId: q.landlordId } } }
-            : {}),
+          room: q.landlordId || q.propertyId || q.minOccupants
+            ? {
+                propertyId: q.propertyId,
+                ...(q.landlordId ? { property: { ownerId: q.landlordId } } : {}),
+                ...(q.minOccupants ? { maxOccupants: { gte: q.minOccupants } } : {}),
+              }
+            : undefined,
           ...(q.amenity ? { amenities: { has: q.amenity } } : {}),
           ...(q.q
             ? {
-                OR: ['title', 'description', 'address'].map((field) => ({
-                  [field]: { contains: q.q, mode: 'insensitive' },
-                })),
+                OR: [
+                  { title: keyword }, { description: keyword }, { address: keyword },
+                  { room: { code: keyword } },
+                  { room: { property: { name: keyword } } },
+                ],
               }
             : {}),
         },
       ],
     };
+    const orderBy: Prisma.RoomListingOrderByWithRelationInput[] = q.sort === 'newest'
+      ? [{ publishedAt: 'desc' }, { id: 'asc' }]
+      : [{ price: q.sort === 'price_asc' ? 'asc' : 'desc' }, { id: 'asc' }];
+    const { cursor, page, limit, ...filters } = q;
+    if (cursor !== undefined) {
+      check(page === 1, 400, 'INVALID_CURSOR', 'Không thể dùng đồng thời mốc phân trang và số trang khác 1.');
+      const scope = createHash('sha256').update(JSON.stringify(filters)).digest('base64url');
+      // Compare captured values so the last listing need not still be public.
+      const rows = await db.roomListing.findMany({
+        where: cursor ? { AND: [where, afterListing(cursor, scope, q.sort)] } : where,
+        orderBy,
+        take: limit + 1,
+        select: publicListingSelect,
+      });
+      const data = rows.slice(0, limit);
+      const hasMore = rows.length > limit;
+      const last = data.at(-1);
+      const nextCursor = hasMore && last ? Buffer.from(JSON.stringify({
+        scope,
+        id: last.id,
+        // RoomListing_valid_values requires publishedAt for PUBLISHED rows.
+        key: q.sort === 'newest' ? last.publishedAt!.toISOString() : last.price.toFixed(),
+      })).toString('base64url') : null;
+      res.json({ data, pagination: { limit, hasMore, nextCursor } });
+      return;
+    }
     const [data, total] = await Promise.all([
       db.roomListing.findMany({
         where,
-        ...paging(q),
-        orderBy:
-          q.sort === 'newest'
-            ? [{ publishedAt: 'desc' }, { id: 'asc' }]
-            : [
-                { price: q.sort === 'price_asc' ? 'asc' : 'desc' },
-                { id: 'asc' },
-              ],
+        ...paging({ page, limit }),
+        orderBy,
         select: publicListingSelect,
       }),
       db.roomListing.count({ where }),
@@ -143,22 +266,27 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
     res.json({
       data,
       pagination: {
-        page: q.page,
-        limit: q.limit,
+        page,
+        limit,
         total,
         hasMore: q.page * q.limit < total,
       },
     });
   });
   r.get('/public/listings/:id', async (req, res) => {
+    const now = new Date();
     const data = await db.roomListing.findFirst({
       where: {
-        AND: [{ id: id.parse(req.params.id) }, publishedListingScope()],
+        AND: [{ id: id.parse(req.params.id) }, publishedListingScope(now)],
       },
       select: publicListingSelect,
     });
     check(data, 404, 'NOT_FOUND', 'Không tìm thấy tin đăng.');
-    res.json({ data });
+    const campaigns = campaignsEnabled() ? await publicCampaigns(db, data, now) : undefined;
+    const referralPrograms = referralsEnabled()
+      ? await publicReferralPrograms(db, data.roomId, data.room.propertyId, data.room.property.owner.id, now)
+      : undefined;
+    res.json({ data: { ...data, campaigns, referralPrograms } });
   });
   r.post('/public/inquiries', publicInquiryLimit, async (req, res) => {
     const input = z.object({
@@ -210,7 +338,7 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
       where: {
         userId: id.parse(req.params.id),
         status: 'APPROVED',
-        user: { disabled: false },
+        user: { disabled: false, role: 'host' },
       },
       select: {
         userId: true,
@@ -224,6 +352,11 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
     res.json({ data });
   });
   r.use(authenticate(db, sessions));
+  r.get('/listings/:id/promotion-quote', async (req, res) => {
+    const actor = res.locals.actor;
+    check(actor.role === 'tenant' && actor.tenantId, 403, 'TENANT_REQUIRED', 'Chỉ người thuê có thể xác nhận ưu đãi.');
+    res.json({ data: await bestPromotionForListing(db, id.parse(req.params.id), actor.tenantId) });
+  });
   r.post('/listings/:id/contact', async (req, res) => {
     const actor = res.locals.actor;
     check(
@@ -365,29 +498,49 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
     res.json({ data: listing });
   });
   r.post('/landlord/listings', async (req, res) => {
-    const body = editBody.extend({ roomId: id }).strict().parse(req.body);
-    const data = await db.$transaction(async (tx) => {
+    const { submit, images: selected, ...body } = listingSave.extend({ roomId: id }).strict().parse(req.body);
+    const result = await db.$transaction(async (tx) => {
       await requireApprovedLandlord(tx, res.locals.actor);
       await lockRoom(tx, body.roomId);
       const room = await ownedRoom(tx, res.locals.actor, body.roomId);
+      check(!submit || room.status === 'vacant', 409, 'ROOM_UNAVAILABLE', 'Chỉ phòng trống mới có thể gửi duyệt.');
+      const images = selected ?? room.images;
+      check(images.every(uri => room.images.includes(uri)), 400, 'INVALID_LISTING_IMAGES', 'Chỉ chọn ảnh thuộc phòng đã chọn.');
+      // Same-room requests serialize on the room lock. Reuse an unchanged draft
+      // or pending submission when the owner retries the create request.
+      const existing = await tx.roomListing.findFirst({
+        where: { ...body, ...(selected && { images: { equals: images } }), status: { in: ['DRAFT', 'PENDING_REVIEW'] } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+      if (existing) {
+        const data = submit && existing.status === 'DRAFT'
+          ? await tx.roomListing.update({ where: { id: existing.id }, data: {
+            images, status: 'PENDING_REVIEW', submittedAt: new Date(), version: { increment: 1 },
+          } })
+          : existing;
+        return { data, status: 200 };
+      }
       const property = await tx.property.findUniqueOrThrow({
         where: { id: room.propertyId },
+        select: { address: true },
       });
-      return tx.roomListing.create({
+      const data = await tx.roomListing.create({
         data: {
           ...body,
           address: property.address,
           area: room.area,
-          images: room.images,
+          images,
           amenities: room.amenities,
+          ...(submit && { status: 'PENDING_REVIEW', submittedAt: new Date() }),
         },
       });
+      return { data, status: 201 };
     });
-    res.status(201).json({ data });
+    res.status(result.status).json({ data: result.data });
   });
   r.patch('/landlord/listings/:id', async (req, res) => {
     const listingId = id.parse(req.params.id),
-      body = editBody
+      body = listingSave
         .extend({ version: z.number().int().positive() })
         .strict()
         .parse(req.body);
@@ -402,8 +555,12 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
       check(listing, 404, 'NOT_FOUND', 'Không tìm thấy tin.');
       await lockRoom(tx, listing.roomId);
       const room = await ownedRoom(tx, res.locals.actor, listing.roomId);
+      check(!body.submit || room.status === 'vacant', 409, 'ROOM_UNAVAILABLE', 'Chỉ phòng trống mới có thể gửi duyệt.');
+      const images = body.images ?? room.images;
+      check(images.every(uri => room.images.includes(uri)), 400, 'INVALID_LISTING_IMAGES', 'Chỉ chọn ảnh thuộc phòng đã chọn.');
       const property = await tx.property.findUniqueOrThrow({
         where: { id: room.propertyId },
+        select: { address: true },
       });
       const updated = await tx.roomListing.updateMany({
         where: { id: listingId, version: body.version },
@@ -413,10 +570,10 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
           price: body.price,
           address: property.address,
           area: room.area,
-          images: room.images,
+          images,
           amenities: room.amenities,
-          status: 'DRAFT',
-          submittedAt: null,
+          status: body.submit ? 'PENDING_REVIEW' : 'DRAFT',
+          submittedAt: body.submit ? new Date() : null,
           publishedAt: null,
           version: { increment: 1 },
         },
@@ -458,6 +615,7 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
       });
       const property = await tx.property.findUniqueOrThrow({
         where: { id: room.propertyId },
+        select: { address: true },
       });
       const updated = await tx.roomListing.updateMany({
         where: {
@@ -471,7 +629,7 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
           version: { increment: 1 },
           address: property.address,
           area: room.area,
-          images: room.images,
+          images: listing.images.filter(uri => room.images.includes(uri)),
           amenities: room.amenities,
         },
       });
@@ -582,6 +740,7 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
           room: {
             select: {
               code: true,
+              maxOccupants: true,
               property: { select: { name: true, ownerId: true, owner: { select: { fullName: true, username: true } } } },
             },
           },
@@ -591,13 +750,41 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
     ]);
     res.json({ data, pagination: { page: q.page, limit: q.limit, total, hasMore: q.page * q.limit < total } });
   });
+  r.get('/admin/listings/:id', async (req, res) => {
+    const data = await db.roomListing.findUnique({
+      where: { id: id.parse(req.params.id) },
+      select: { id: true, status: true, version: true },
+    });
+    check(data, 404, 'NOT_FOUND', 'Không tìm thấy tin.');
+    res.json({ data });
+  });
+  r.get('/admin/listings/:id/history', async (req, res) => {
+    const listingId = id.parse(req.params.id);
+    const q = pageQuery.parse(req.query);
+    const listing = await db.roomListing.findUnique({ where: { id: listingId }, select: { id: true } });
+    check(listing, 404, 'NOT_FOUND', 'Không tìm thấy tin.');
+    const where = { listingId };
+    const [data, total] = await Promise.all([
+      db.listingDecision.findMany({
+        where,
+        ...paging(q),
+        orderBy: [{ version: 'desc' }, { id: 'asc' }],
+        select: {
+          id: true, status: true, reason: true, version: true, createdAt: true,
+          actor: { select: { id: true, fullName: true, username: true } },
+        },
+      }),
+      db.listingDecision.count({ where }),
+    ]);
+    res.json({ data, pagination: { page: q.page, limit: q.limit, total, hasMore: q.page * q.limit < total } });
+  });
   r.post('/admin/listings/:id/decision', async (req, res) => {
     const listingId = id.parse(req.params.id),
       body = decisionBody.parse(req.body);
     const data = await db.$transaction(async (tx) => {
       const listing = await tx.roomListing.findUnique({
         where: { id: listingId },
-        include: { room: { include: { property: true } } },
+        include: { room: { select: { property: { select: { ownerId: true } } } } },
       });
       check(listing, 404, 'NOT_FOUND', 'Không tìm thấy tin.');
       await lockRoom(tx, listing.roomId);
@@ -689,7 +876,7 @@ export function marketplaceRoutes(db: PrismaClient, sessions: SessionStore) {
         userId: listing.room.property.ownerId,
         eventKey: `listing:${listingId}:${body.version}`,
         type: 'listing',
-        title: 'Tin đăng đã được kiểm duyệt',
+        title: listingDecisionTitles[body.status],
         body: body.reason,
         route: '/landlord-listings',
       });

@@ -1,8 +1,8 @@
+import { actionAlert } from '@/lib/action-feedback';
 import {
   useState } from 'react';
 import { router } from 'expo-router';
-import { Alert,
-  KeyboardAvoidingView,
+import { KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
@@ -14,6 +14,7 @@ import { Text,
 import { Card, FieldLabel, PrimaryButton } from '@/components/ui';
 import { useRental } from '@/context/RentalContext';
 import { backendUrl, request } from '@/lib/backend';
+import { useUnsavedChanges } from '@/hooks/useUnsavedChanges';
 
 export default function AccountScreen() {
   const store = useRental();
@@ -27,6 +28,8 @@ export default function AccountScreen() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  useUnsavedChanges(!!store.currentUser && (fullName.trim() !== store.currentUser.fullName || phone.trim() !== store.currentUser.phone ||
+    email.trim().toLowerCase() !== (store.currentUser.email ?? '') || !!(currentPassword || newPassword)), busy);
 
   if (!store.currentUser) return <Text style={styles.notice}>Vui lòng đăng nhập để quản lý tài khoản.</Text>;
   const inputStyle = [styles.input, { backgroundColor: card, borderColor: border, color: text }];
@@ -36,21 +39,21 @@ export default function AccountScreen() {
     setBusy(true);
     try {
       await store.updateProfile({ fullName, phone, email });
-      Alert.alert('Đã lưu', 'Thông tin hồ sơ đã được cập nhật.');
+      actionAlert('Đã lưu', 'Thông tin hồ sơ đã được cập nhật.');
     } catch (error) {
-      Alert.alert('Chưa lưu được', error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.');
+      actionAlert('Chưa lưu được', error instanceof Error ? error.message : 'Kiểm tra kết nối rồi thử lại.');
     } finally { setBusy(false); }
   };
 
   const verifyEmail = async () => {
     if (busy) return;
-    if (!backendUrl) { Alert.alert('Chưa khả dụng', 'Xác minh email cần kết nối API máy chủ và Resend.'); return; }
+    if (!backendUrl) { actionAlert('Chưa khả dụng', 'Cần kết nối máy chủ để gửi email xác minh.'); return; }
     setBusy(true);
     try {
       await request('/auth/email-verification/request', 'POST', {});
-      Alert.alert('Đã gửi email', 'Mở liên kết trong hộp thư để xác minh địa chỉ email.');
+      actionAlert('Đã gửi email', 'Mở liên kết trong hộp thư để xác minh địa chỉ email.');
     } catch (error) {
-      Alert.alert('Chưa gửi được', error instanceof Error ? error.message : 'Kiểm tra cấu hình email máy chủ.');
+      actionAlert('Chưa gửi được', error instanceof Error ? error.message : 'Kiểm tra cấu hình email máy chủ.');
     } finally { setBusy(false); }
   };
 
@@ -58,7 +61,7 @@ export default function AccountScreen() {
     if (busy) return;
     const minimumLength = backendUrl ? 12 : 8;
     if (!currentPassword || newPassword.length < minimumLength) {
-      Alert.alert('Mật khẩu chưa hợp lệ', `Nhập mật khẩu hiện tại và mật khẩu mới tối thiểu ${minimumLength} ký tự.`);
+      actionAlert('Mật khẩu chưa hợp lệ', `Nhập mật khẩu hiện tại và mật khẩu mới tối thiểu ${minimumLength} ký tự.`);
       return;
     }
     setBusy(true);
@@ -66,9 +69,9 @@ export default function AccountScreen() {
       await store.changePassword(currentPassword, newPassword);
       setCurrentPassword('');
       setNewPassword('');
-      Alert.alert('Đã đổi mật khẩu', 'Vui lòng đăng nhập lại bằng mật khẩu mới.', [{ text: 'Đăng nhập', onPress: () => router.replace('/auth/login') }]);
+      actionAlert('Đã đổi mật khẩu', 'Vui lòng đăng nhập lại bằng mật khẩu mới.', [{ text: 'Đăng nhập', onPress: () => router.replace('/auth/login') }]);
     } catch (error) {
-      Alert.alert('Chưa đổi được mật khẩu', error instanceof Error ? error.message : 'Kiểm tra thông tin rồi thử lại.');
+      actionAlert('Chưa đổi được mật khẩu', error instanceof Error ? error.message : 'Kiểm tra thông tin rồi thử lại.');
     } finally { setBusy(false); }
   };
 

@@ -173,7 +173,7 @@ function LegacyExplore() {
       {listings.map((room) => {
         const photo = getRoomPhoto(room);
         return (
-          <Pressable key={room.id} onPress={() => router.push({ pathname: '/room/[id]', params: { id: room.id } })}>
+          <Pressable key={room.id} onPress={() => router.navigate({ pathname: '/room/[id]', params: { id: room.id } })}>
             <Card>
               {photo && (
                 <View style={styles.thumbWrap}>
